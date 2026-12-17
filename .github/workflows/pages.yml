@@ -1,0 +1,50 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check docs/assets/events.js
+      - run: python - <<'PY'
+          import csv, json
+          from pathlib import Path
+          root = Path('docs')
+          events = json.loads((root / 'data/events.json').read_text())
+          assert len(events) == 17061
+          assert (root / 'countries/AL.html').exists()
+          assert len(list((root / 'countries').glob('*.html'))) == 51
+          with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
+              assert sum(1 for _ in csv.DictReader(file)) == len(events)
+          PY
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4
