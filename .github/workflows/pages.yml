@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --check docs/assets/events.js
+      - run: node --check assets/events.js
       - run: |
           python - <<'PY'
           import csv, json
@@ -47,6 +47,6 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: docs
+          path: . docs
       - id: deployment
         uses: actions/deploy-pages@v4
