@@ -85,6 +85,13 @@ def parse_generated_json(value: str) -> dict:
     return validate_generated(result)
 
 
+class IncompleteBatchError(ValueError):
+    def __init__(self, missing: set[str], generated: dict[str, dict]):
+        super().__init__(f"模型缺少{len(missing)}条资料")
+        self.missing = missing
+        self.generated = generated
+
+
 def parse_generated_batch(value: str, expected_ids: set[str]) -> dict[str, dict]:
     text = value.strip().removeprefix("```json").removesuffix("```").strip()
     start = text.find("[")
@@ -99,7 +106,7 @@ def parse_generated_batch(value: str, expected_ids: set[str]) -> dict[str, dict]
             generated[item["id"]] = validate_generated(item)
     missing = expected_ids - generated.keys()
     if missing:
-        raise ValueError(f"模型缺少{len(missing)}条资料")
+        raise IncompleteBatchError(missing, generated)
     return generated
 
 
@@ -282,10 +289,14 @@ async def main() -> None:
                         return fetched
                     except Exception as error:
                         print(json.dumps({"ids": [item["id"] for item in articles], "status": "batch_error", "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
+                        partial = error.generated if isinstance(error, IncompleteBatchError) else {}
                         for article in articles:
                             try:
-                                async with asyncio.timeout(240):
-                                    generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
+                                if article["id"] in partial:
+                                    generated = partial[article["id"]]
+                                else:
+                                    async with asyncio.timeout(240):
+                                        generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
                                 await save_generated(article["id"], generated)
                                 article["status"] = "ready"
                                 result = {"id": article["id"], "status": "ready", "title": generated["title_zh"]}

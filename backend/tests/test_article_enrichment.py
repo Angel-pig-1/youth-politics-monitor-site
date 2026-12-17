@@ -30,8 +30,10 @@ def test_parse_generated_batch_validates_ids_and_content():
 
 def test_parse_generated_batch_rejects_missing_article():
     import pytest
-    from app.article_enrichment import parse_generated_batch
+    from app.article_enrichment import IncompleteBatchError, parse_generated_batch
 
     value = '[{"id":"a","title_zh":"标题甲","summary_zh":"概要甲","analysis":"分析甲"}]'
-    with pytest.raises(ValueError, match="缺少1条"):
+    with pytest.raises(IncompleteBatchError, match="缺少1条") as caught:
         parse_generated_batch(value, {"a", "b"})
+    assert caught.value.generated["a"]["summary_zh"] == "概要甲"
+    assert caught.value.missing == {"b"}
