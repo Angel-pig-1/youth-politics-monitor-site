@@ -95,14 +95,14 @@ jobs:
                       start = date(2013, 4, 1)
                       while start in existing:
                           start += timedelta(days=1)
-                      target = min(start + timedelta(days=30), target)
+                      target = min(start + timedelta(days=60), target)
                   elif os.environ.get('HISTORY') == 'true':
                       batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.status.in_(['complete', 'unavailable'])))).all()
                       existing = {batch.date() for batch in batches}
                       start = date(2015, 2, 19)
                       while start in existing:
                           start += timedelta(days=1)
-                      target = min(start + timedelta(days=30), target)
+                      target = min(start + timedelta(days=60), target)
                   else:
                       latest = await session.scalar(select(func.max(BulkFile.batch_time)).where(BulkFile.status == 'complete'))
                       start = latest.date() + timedelta(days=1) if latest else target
