@@ -181,6 +181,7 @@ async def record_bulk_coverage(session: AsyncSession, start: datetime, end: date
     )).all()
     matches = {(country, theme) for country, _, themes in rows for theme in themes}
     counts = {key: sum(1 for country, _, themes in rows if country == key[0] and key[1] in themes) for key in matches}
+    unavailable_files = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "unavailable", BulkFile.batch_time >= start, BulkFile.batch_time <= end)) or 0
     created = 0
     for country in EUROPEAN_COUNTRY_CODES:
         for theme in THEME_QUERIES:
@@ -201,11 +202,11 @@ async def record_bulk_coverage(session: AsyncSession, start: datetime, end: date
                 )
                 session.add(run)
                 created += 1
-            run.status = "complete" if count else "no_result"
+            run.status = "source_unavailable" if unavailable_files else ("complete" if count else "no_result")
             run.finished_at = utc_now()
-            run.http_status = 200
+            run.http_status = 404 if unavailable_files else 200
             run.records_returned = count
-            run.error = None
+            run.error = f"该时段有{unavailable_files}个上游批次不存在（404）" if unavailable_files else None
     await session.commit()
     return {"coverage_tasks": len(EUROPEAN_COUNTRY_CODES) * len(THEME_QUERIES), "created": created}
 
@@ -257,10 +258,11 @@ class GdeltBulkCollector:
             process = await asyncio.create_subprocess_exec(
                 "curl", "--fail", "--silent", "--show-error", "--location",
                 "--connect-timeout", "30", "--speed-time", "60", "--speed-limit", "1024",
-                "--max-time", "900", "--retry", "0", "--output", str(temporary), file.url,
+                "--max-time", "900", "--retry", "0", "--write-out", "%{http_code}", "--output", str(temporary), file.url,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
-            _, stderr = await process.communicate()
+            stdout, stderr = await process.communicate()
+            file.http_status = int(stdout.decode().strip() or 0)
             if process.returncode != 0:
                 temporary.unlink(missing_ok=True)
                 raise RuntimeError(f"curl下载失败：{stderr.decode(errors='replace').strip()}")
@@ -357,6 +359,8 @@ class GdeltBulkCollector:
         async with semaphore, SessionLocal() as session:
             collector = GdeltBulkCollector(session, self.client, use_curl=self.use_curl)
             file = await collector.get_file(batch)
+            if file.status == "unavailable" and not reprocess:
+                return {"batch": batch, "path": None, "status": "unavailable"}
             if file.status == "complete" and not reprocess:
                 if file.local_path is None:
                     return {"batch": batch, "path": None, "status": "already_complete"}
@@ -372,7 +376,16 @@ class GdeltBulkCollector:
                         path = await collector.download(file)
                     return {"batch": batch, "path": path, "status": "downloaded"}
                 except Exception as error:
+                    http_status = file.http_status
                     await session.rollback()
+                    if http_status == 404:
+                        file.status = "unavailable"
+                        file.http_status = http_status
+                        file.error = "GDELT官方服务器不存在该批次文件（404）"
+                        file.finished_at = utc_now()
+                        file.local_path = None
+                        await session.commit()
+                        return {"batch": batch, "path": None, "status": "unavailable"}
                     file.status = "error"
                     file.error = f"第{attempt + 1}次尝试：{str(error) or type(error).__name__}"
                     await session.commit()
@@ -390,6 +403,9 @@ class GdeltBulkCollector:
             file = await self.get_file(batch)
             if download.get("status") == "already_complete":
                 results.append({"batch": batch.isoformat(), "status": "already_complete"})
+                continue
+            if download.get("status") == "unavailable":
+                results.append({"batch": batch.isoformat(), "status": "unavailable"})
                 continue
             if download.get("error"):
                 failures.append(batch.isoformat())
