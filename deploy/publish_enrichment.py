@@ -47,8 +47,6 @@ def main() -> None:
         commit = json.loads(result.stdout)["commit"]["sha"]
     else:
         commit = current["sha"]
-    run_with_retries(["git", "fetch", "origin", "main"], cwd=PUBLIC)
-    run(["git", "merge", "--ff-only", "origin/main"], cwd=PUBLIC)
     shutil.copyfile(local_path, PUBLIC / DATA_PATH)
     print(json.dumps({"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}, ensure_ascii=False))
 
