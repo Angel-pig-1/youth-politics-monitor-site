@@ -29,7 +29,7 @@ function filterEventRecords() {
   const q = filters.q.trim().toLocaleLowerCase();
   filteredEvents = eventRecords.filter((event) => {
     const text = `${event.title} ${event.summary} ${event.source} ${event.country_name}`.toLocaleLowerCase();
-    return (!q || text.includes(q)) && (!filters.country || event.countries.includes(filters.country)) && (!filters.issue || event.issues.includes(filters.issue)) && (!filters.year || event.date.startsWith(filters.year));
+    return (!q || text.includes(q)) && (!filters.country || event.countries.includes(filters.country)) && (!filters.issue || event.issues.includes(filters.issue)) && (!filters.year || event.date.startsWith(filters.year)) && (!filters.date || event.date === filters.date);
   });
   currentEventPage = 1;
   const search = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
