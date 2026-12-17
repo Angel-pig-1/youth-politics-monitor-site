@@ -179,16 +179,24 @@ jobs:
           git add docs
           if ! git diff --cached --quiet; then
             git commit -m "Update public data $(date -u +%F)"
-            if ! git pull --no-rebase origin main; then
-              if [ -f .git/MERGE_HEAD ]; then
-                git merge --abort
-                git reset --hard origin/main
-                (cd backend && ../.venv/bin/alembic upgrade head && ../.venv/bin/python -m app.static_site)
-                git add docs
-                if ! git diff --cached --quiet; then
-                  git commit -m "Regenerate public data $(date -u +%F)"
+            for attempt in 1 2 3; do
+              if ! git pull --no-rebase origin main; then
+                if [ -f .git/MERGE_HEAD ]; then
+                  git merge --abort
+                  git reset --hard origin/main
+                  (cd backend && ../.venv/bin/alembic upgrade head && ../.venv/bin/python -m app.static_site)
+                  git add docs
+                  if ! git diff --cached --quiet; then
+                    git commit -m "Regenerate public data $(date -u +%F)"
+                  fi
                 fi
               fi
-            fi
-            git push origin main
+              if git push origin main; then
+                break
+              fi
+              if [ "$attempt" = "3" ]; then
+                exit 1
+              fi
+              sleep 3
+            done
           fi
