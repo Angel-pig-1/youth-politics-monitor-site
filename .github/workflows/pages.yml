@@ -23,7 +23,8 @@ jobs:
         with:
           node-version: '24'
       - run: node --check docs/assets/events.js
-      - run: python - <<'PY'
+      - run: |
+          python - <<'PY'
           import csv, json
           from pathlib import Path
           root = Path('docs')
