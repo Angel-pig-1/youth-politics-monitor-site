@@ -62,6 +62,17 @@ def bar_rows(counter: Counter, limit: int = 8) -> str:
     return "".join(f'<div><div><span>{e(label)}</span><strong>{value:,}</strong></div><div class="bar-track"><span style="width:{value / maximum * 100:.1f}%"></span></div></div>' for label, value in counter.most_common(limit))
 
 
+def apply_enrichment(events: list[dict], enrichment: dict) -> None:
+    for event in events:
+        generated = enrichment.get(event["id"])
+        if generated:
+            event.update({
+                "title": generated["title_zh"],
+                "summary": generated["summary_zh"],
+                "analysis": generated["analysis"],
+            })
+
+
 async def load_data() -> dict:
     async with SessionLocal() as session:
         event_rows = (await session.execute(
@@ -106,6 +117,11 @@ async def load_data() -> dict:
             .where(ArticleContent.generated_json.is_not(None))
         )).all()
         enrichment = {event_id: generated for event_id, generated in enrichment_rows if generated}
+        enrichment_path = OUTPUT_DIR / "data" / "enrichment.json"
+        if enrichment_path.exists():
+            saved_enrichment = json.loads(enrichment_path.read_text(encoding="utf-8"))
+            enrichment = {**saved_enrichment, **enrichment}
+        apply_enrichment(events, enrichment)
         risk = await get_risk_focus(session)
         return {
             "events": events, "countries": countries, "statistics": statistic_rows, "media": media,

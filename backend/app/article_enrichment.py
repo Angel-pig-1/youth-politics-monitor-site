@@ -69,45 +69,115 @@ def extract_article(content: str) -> dict:
     return {"title": title, "text": text[:20000], "description": description}
 
 
-def parse_generated_json(value: str) -> dict:
-    text = value.strip().removeprefix("```json").removesuffix("```").strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("模型未返回JSON")
-    result = json.loads(text[start:end + 1])
+def validate_generated(result: dict) -> dict:
     for key in ("title_zh", "summary_zh", "analysis"):
         if not isinstance(result.get(key), str) or not result[key].strip():
             raise ValueError(f"模型缺少{key}")
     return {key: result[key].strip() for key in ("title_zh", "summary_zh", "analysis")}
 
 
+def parse_generated_json(value: str) -> dict:
+    text = value.strip().removeprefix("```json").removesuffix("```").strip()
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("模型未返回JSON")
+    result, _ = json.JSONDecoder().raw_decode(text[start:])
+    return validate_generated(result)
+
+
+def parse_generated_batch(value: str, expected_ids: set[str]) -> dict[str, dict]:
+    text = value.strip().removeprefix("```json").removesuffix("```").strip()
+    start = text.find("[")
+    if start < 0:
+        raise ValueError("模型未返回JSON数组")
+    results, _ = json.JSONDecoder().raw_decode(text[start:])
+    if not isinstance(results, list):
+        raise ValueError("模型未返回资料数组")
+    generated = {}
+    for item in results:
+        if isinstance(item, dict) and item.get("id") in expected_ids:
+            generated[item["id"]] = validate_generated(item)
+    missing = expected_ids - generated.keys()
+    if missing:
+        raise ValueError(f"模型缺少{len(missing)}条资料")
+    return generated
+
+
+async def request_generation(ollama: httpx.AsyncClient, model: str, prompt: str, num_predict: int) -> str:
+    response = await ollama.post("/api/generate", json={
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0.1, "num_predict": num_predict, "num_ctx": 16384},
+    })
+    if response.is_error:
+        raise ValueError(f"模型请求失败 {response.status_code}: {response.text[:500]}")
+    return response.json()["response"]
+
+
 async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, text: str) -> dict:
     prompt = f"""你是政治监测资料编辑。根据原始报道生成准确、具体、可读的中文内容。只输出JSON，不要添加原文没有的事实。
 字段要求：
 - title_zh：准确中文标题，不超过35字。
-- summary_zh：80—160字，说明实际人物、青年组织、行动、议题、地点或诉求。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
+- summary_zh：60—120字，说明实际人物、青年组织、行动、议题、地点或诉求。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
 - analysis：用简洁中文说明该资料与当前青年政治行动数据库的关系，不能把历史回顾当作报道日期的新事件。
 原始标题：{title}
 原始正文：{text[:12000]}
 """
-    response = await client.post("/api/generate", json={
-        "model": model,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 600},
-    })
-    response.raise_for_status()
-    return parse_generated_json(response.json()["response"])
+    return parse_generated_json(await request_generation(client, model, prompt, 600))
 
 
-async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx.AsyncClient, model: str) -> dict:
+async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles: list[dict]) -> dict[str, dict]:
+    prompt = """你是政治监测资料编辑。逐篇根据原始报道生成准确、具体、可读的中文内容，不得在不同资料间混用事实。
+只输出JSON数组，每篇一项，包含id、title_zh、summary_zh、analysis四个字段，不要输出其他文字。
+- title_zh：准确中文标题，不超过35字。
+- summary_zh：60—120字，写明该篇实际人物、青年组织、行动、地点和诉求；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
+- analysis：用简洁中文说明该篇与当前青年政治行动数据库的关系，不能把历史回顾当作报道日期的新事件。
+资料如下：
+"""
+    for article in articles:
+        prompt += f"\nID：{article['id']}\n原始标题：{article['title']}\n原始正文：{article['text'][:3200]}\n"
+    value = await request_generation(client, model, prompt, max(1200, len(articles) * 400))
+    return parse_generated_batch(value, {article["id"] for article in articles})
+
+
+async def apply_generated(session, candidate: BulkCandidate, record: ArticleContent, generated: dict) -> None:
+    record.generated_json = generated
+    record.content_status = "ready"
+    candidate.title_zh = generated["title_zh"]
+    candidate.summary_zh = generated["summary_zh"]
+    candidate.analysis_text = generated["analysis"]
+    candidate.analyzed_at = datetime.now(timezone.utc)
+    event = await session.scalar(select(EventCandidate).where(EventCandidate.bulk_candidate_id == candidate.id))
+    if event:
+        event.title_zh = generated["title_zh"]
+        event.summary_zh = generated["summary_zh"]
+        event.analysis_text = generated["analysis"]
+
+
+async def save_generated(candidate_id: str, generated: dict) -> None:
+    async with SessionLocal() as session:
+        candidate = await session.get(BulkCandidate, candidate_id)
+        record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
+        if not candidate or not record:
+            raise ValueError("资料记录不存在")
+        await apply_generated(session, candidate, record, generated)
+        record.fetched_at = utc_now()
+        await session.commit()
+
+
+async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx.AsyncClient, model: str, defer_generation: bool = False) -> dict:
     async with SessionLocal() as session:
         candidate = await session.get(BulkCandidate, candidate_id)
         if not candidate or not candidate.url:
             return {"id": candidate_id, "status": "no_url"}
         candidate_url = candidate.url
-        record = ArticleContent(candidate_id=candidate.id, url=candidate_url, content_status="fetching")
+        record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate.id))
+        if record is None:
+            record = ArticleContent(candidate_id=candidate.id, url=candidate_url)
+        record.url = candidate_url
+        record.content_status = "fetching"
+        record.error = None
         session.add(record)
         try:
             async with asyncio.timeout(60):
@@ -136,23 +206,18 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
                 record.content_status = "insufficient_content"
                 record.error = "可提取正文不足200字"
                 candidate.analysis_text = "原文已保存，但可提取正文不足，暂未生成中文简述。"
+            elif defer_generation:
+                record.content_status = "fetched"
             else:
                 async with asyncio.timeout(240):
                     generated = await generate_chinese(ollama, model, extracted["title"] or candidate.url, extracted["text"])
-                record.generated_json = generated
-                record.content_status = "ready"
-                candidate.title_zh = generated["title_zh"]
-                candidate.summary_zh = generated["summary_zh"]
-                candidate.analysis_text = generated["analysis"]
-                candidate.analyzed_at = datetime.now(timezone.utc)
-                event = await session.scalar(select(EventCandidate).where(EventCandidate.bulk_candidate_id == candidate.id))
-                if event:
-                    event.title_zh = generated["title_zh"]
-                    event.summary_zh = generated["summary_zh"]
-                    event.analysis_text = generated["analysis"]
+                await apply_generated(session, candidate, record, generated)
             record.fetched_at = utc_now()
             await session.commit()
-            return {"id": candidate_id, "status": record.content_status, "title": candidate.title_zh}
+            result = {"id": candidate_id, "status": record.content_status, "title": candidate.title_zh}
+            if defer_generation and record.content_status == "fetched":
+                result.update({"title": extracted["title"] or candidate.url, "text": extracted["text"]})
+            return result
         except Exception as error:
             await session.rollback()
             existing = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
@@ -172,21 +237,62 @@ async def main() -> None:
     parser.add_argument("--concurrency", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--model", default="gemma3:12b")
     parser.add_argument("--retry-failed", action="store_true")
+    parser.add_argument("--batch-size", type=int, default=1, choices=range(1, 9))
     args = parser.parse_args()
     async with SessionLocal() as session:
         statement = select(BulkCandidate.id).where(BulkCandidate.url.is_not(None)).order_by(BulkCandidate.seen_at.desc(), BulkCandidate.id)
-        if not args.retry_failed:
+        if args.retry_failed:
+            statement = statement.outerjoin(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(ArticleContent.generated_json.is_(None)).order_by((ArticleContent.content_status == "fetched").desc(), BulkCandidate.seen_at.desc(), BulkCandidate.id)
+        else:
             statement = statement.where(~BulkCandidate.id.in_(select(ArticleContent.candidate_id)))
         ids = (await session.scalars(statement.limit(args.limit))).all()
     semaphore = asyncio.Semaphore(args.concurrency)
     async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60), headers={"User-Agent": "Mozilla/5.0 YouthPoliticsMonitor/1.0"}) as client:
-        async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(300)) as ollama:
-            async def run(candidate_id):
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(900)) as ollama:
+            async def run_one(candidate_id):
                 async with semaphore:
                     result = await enrich_one(candidate_id, client, ollama, args.model)
                     print(json.dumps(result, ensure_ascii=False), flush=True)
                     return result
-            results = await asyncio.gather(*(run(candidate_id) for candidate_id in ids))
+
+            async def run_batch(candidate_ids):
+                async with semaphore:
+                    fetched = await asyncio.gather(*(enrich_one(item, client, ollama, args.model, defer_generation=True) for item in candidate_ids))
+                    for item in fetched:
+                        print(json.dumps({key: value for key, value in item.items() if key != "text"}, ensure_ascii=False), flush=True)
+                    articles = [item for item in fetched if item["status"] == "fetched"]
+                    if not articles:
+                        return fetched
+                    try:
+                        async with asyncio.timeout(840):
+                            generated = await generate_chinese_batch(ollama, args.model, articles)
+                        for article in articles:
+                            await save_generated(article["id"], generated[article["id"]])
+                            article["status"] = "ready"
+                            result = {"id": article["id"], "status": "ready", "title": generated[article["id"]]["title_zh"]}
+                            print(json.dumps(result, ensure_ascii=False), flush=True)
+                        return fetched
+                    except Exception as error:
+                        print(json.dumps({"ids": [item["id"] for item in articles], "status": "batch_error", "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
+                        for article in articles:
+                            try:
+                                async with asyncio.timeout(240):
+                                    generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
+                                await save_generated(article["id"], generated)
+                                article["status"] = "ready"
+                                result = {"id": article["id"], "status": "ready", "title": generated["title_zh"]}
+                            except Exception as fallback_error:
+                                article["status"] = "error"
+                                result = {"id": article["id"], "status": "error", "error": str(fallback_error) or type(fallback_error).__name__}
+                            print(json.dumps(result, ensure_ascii=False), flush=True)
+                        return fetched
+
+            if args.batch_size == 1:
+                results = await asyncio.gather(*(run_one(candidate_id) for candidate_id in ids))
+            else:
+                batches = [ids[offset:offset + args.batch_size] for offset in range(0, len(ids), args.batch_size)]
+                nested = await asyncio.gather(*(run_batch(batch) for batch in batches))
+                results = [item for batch in nested for item in batch]
     print(json.dumps({"processed": len(results), "ready": sum(item["status"] == "ready" for item in results)}, ensure_ascii=False), flush=True)
 
 

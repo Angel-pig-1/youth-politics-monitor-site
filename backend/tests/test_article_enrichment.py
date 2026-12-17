@@ -1,0 +1,37 @@
+from app.article_enrichment import extract_article, parse_generated_json
+
+
+def test_extract_article_uses_meta_and_body_without_scripts():
+    html = '''<html><head><title>Original title</title><meta property="og:title" content="Students protest in Paris"><meta name="description" content="Students called for climate action."></head><body><script>ignored()</script><p>Students from several universities joined a climate demonstration in central Paris on Friday.</p><p>Organizers presented demands for stronger climate policy and public investment.</p></body></html>'''
+    result = extract_article(html)
+    assert result["title"] == "Students protest in Paris"
+    assert "Paris" in result["text"]
+    assert "ignored" not in result["text"]
+
+
+def test_parse_generated_json_accepts_code_fence():
+    result = parse_generated_json('```json\n{"title_zh":"青年气候行动","summary_zh":"学生发起气候行动。","analysis":"属于青年行动资料。"}\n```')
+    assert result["title_zh"] == "青年气候行动"
+
+
+def test_parse_generated_json_ignores_trailing_text():
+    result = parse_generated_json('{"title_zh":"标题","summary_zh":"概要","analysis":"分析"}\n补充说明')
+    assert result["summary_zh"] == "概要"
+
+
+def test_parse_generated_batch_validates_ids_and_content():
+    from app.article_enrichment import parse_generated_batch
+
+    value = '[{"id":"a","title_zh":"标题甲","summary_zh":"概要甲","analysis":"分析甲"},{"id":"b","title_zh":"标题乙","summary_zh":"概要乙","analysis":"分析乙"}]'
+    result = parse_generated_batch(value, {"a", "b"})
+    assert result["a"]["summary_zh"] == "概要甲"
+    assert result["b"]["title_zh"] == "标题乙"
+
+
+def test_parse_generated_batch_rejects_missing_article():
+    import pytest
+    from app.article_enrichment import parse_generated_batch
+
+    value = '[{"id":"a","title_zh":"标题甲","summary_zh":"概要甲","analysis":"分析甲"}]'
+    with pytest.raises(ValueError, match="缺少1条"):
+        parse_generated_batch(value, {"a", "b"})
