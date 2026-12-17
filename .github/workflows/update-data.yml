@@ -96,7 +96,7 @@ jobs:
                           start += timedelta(days=1)
                       target = min(start + timedelta(days=60), target)
                   elif os.environ.get('HISTORY') == 'true':
-                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.status.in_(['complete', 'unavailable'])))).all()
+                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.source == 'gdelt_gkg_2', BulkFile.status.in_(['complete', 'unavailable'])))).all()
                       existing = {batch.date() for batch in batches}
                       start = date(2015, 2, 19)
                       while start in existing:
