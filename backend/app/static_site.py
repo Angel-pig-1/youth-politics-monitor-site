@@ -109,7 +109,7 @@ def write_data(data: dict) -> None:
     data_dir = OUTPUT_DIR / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "events.json").write_text(json.dumps(data["events"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    (data_dir / "events.json.gz").write_bytes(gzip.compress((data_dir / "events.json").read_bytes(), compresslevel=9))
+    (data_dir / "events.json.gz").write_bytes(gzip.compress((data_dir / "events.json").read_bytes(), compresslevel=9, mtime=0))
     (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     with (data_dir / "event-archive.csv").open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
