@@ -157,6 +157,16 @@ jobs:
           with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
               assert sum(1 for _ in csv.DictReader(file)) == len(events)
           assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
+          enrichment_path = root / 'data/enrichment.json'
+          if enrichment_path.exists():
+              enrichment = json.loads(enrichment_path.read_text())
+              by_id = {item['id']: item for item in events}
+              for event_id, generated in enrichment.items():
+                  assert all(generated.get(key) for key in ('title_zh', 'summary_zh', 'analysis'))
+                  if event_id in by_id:
+                      assert by_id[event_id]['title'] == generated['title_zh']
+                      assert by_id[event_id]['summary'] == generated['summary_zh']
+                      assert by_id[event_id]['analysis'] == generated['analysis']
           PY
       - name: Save latest public snapshot
         run: |
