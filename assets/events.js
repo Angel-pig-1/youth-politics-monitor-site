@@ -85,12 +85,12 @@ for (const [key, value] of initialEventParams) {
   if (field) field.value = value;
 }
 
-fetch("data/events.json.gz").then((response) => {
+fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
   if (!response.ok) throw new Error("event data unavailable");
   if ("DecompressionStream" in window) {
     return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
   }
-  return fetch("data/events.json").then((fallback) => fallback.json());
+  return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
 }).then((records) => {
   eventRecords = records;
   filterEventRecords();
