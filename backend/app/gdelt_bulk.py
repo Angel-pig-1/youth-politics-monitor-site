@@ -171,7 +171,7 @@ async def backfill_research_themes(session: AsyncSession) -> int:
     return changed
 
 
-async def record_bulk_coverage(session: AsyncSession, start: datetime, end: datetime) -> dict:
+async def record_bulk_coverage(session: AsyncSession, start: datetime, end: datetime, source: str = "gdelt_gkg_2") -> dict:
     await backfill_research_themes(session)
     rows = (await session.execute(
         select(BulkCandidateCountry.country_code, BulkCandidate.id, BulkCandidate.research_themes)
@@ -196,7 +196,7 @@ async def record_bulk_coverage(session: AsyncSession, start: datetime, end: date
             ))
             if run is None:
                 run = CollectionRun(
-                    source="gdelt_gkg_2", country_code=country, theme=theme,
+                    source=source, country_code=country, theme=theme,
                     window_start=start, window_end=end, query_text=query,
                     requested_at=utc_now(), new_articles=count,
                 )
@@ -234,6 +234,7 @@ class GdeltBulkCollector:
         self.client = client
         self.use_curl = use_curl
         self.download_concurrency = download_concurrency
+        self.row_parser = parse_gkg_row
 
     async def get_file(self, batch: datetime) -> BulkFile:
         file = await self.session.scalar(select(BulkFile).where(BulkFile.batch_time == batch))
@@ -334,7 +335,7 @@ class GdeltBulkCollector:
                     reader = csv.reader(io.TextIOWrapper(raw, encoding="utf-8", errors="replace"), delimiter="\t")
                     for row in reader:
                         file.total_rows += 1
-                        parsed = parse_gkg_row(row, file.id)
+                        parsed = self.row_parser(row, file.id)
                         if parsed:
                             matched.append(parsed)
                             file.matched_rows += 1
@@ -357,7 +358,8 @@ class GdeltBulkCollector:
 
     async def download_one(self, batch: datetime, reprocess: bool, semaphore: asyncio.Semaphore) -> dict:
         async with semaphore, SessionLocal() as session:
-            collector = GdeltBulkCollector(session, self.client, use_curl=self.use_curl)
+            collector = type(self)(session, self.client, use_curl=self.use_curl)
+            collector.row_parser = self.row_parser
             file = await collector.get_file(batch)
             if file.status == "unavailable" and not reprocess:
                 return {"batch": batch, "path": None, "status": "unavailable"}

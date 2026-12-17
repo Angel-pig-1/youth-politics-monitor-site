@@ -1,0 +1,15 @@
+name: backfill-gkg1-history
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 21 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    uses: ./.github/workflows/update-data.yml
+    with:
+      legacy: true

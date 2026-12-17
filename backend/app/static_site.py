@@ -96,7 +96,7 @@ async def load_data() -> dict:
         files_complete = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "complete")) or 0
         files_unavailable = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "unavailable")) or 0
         raw_rows = await session.scalar(select(func.sum(BulkFile.total_rows))) or 0
-        coverage_records = (await session.scalars(select(CollectionRun).where(CollectionRun.source == "gdelt_gkg_2"))).all()
+        coverage_records = (await session.scalars(select(CollectionRun).where(CollectionRun.source.in_(["gdelt_gkg_2", "gdelt_gkg_1"])))).all()
         coverage_rows = [(run.theme, run.status, run.records_returned) for run in coverage_records]
         country_counts = Counter(code for event in events for code in event["countries"])
         risk = await get_risk_focus(session)

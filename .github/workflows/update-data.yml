@@ -13,6 +13,10 @@ on:
         required: false
         type: boolean
         default: false
+      legacy:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       start_date:
@@ -68,12 +72,13 @@ jobs:
           REQUESTED_START: ${{ inputs.start_date }}
           REQUESTED_END: ${{ inputs.end_date }}
           HISTORY: ${{ inputs.history }}
+          LEGACY: ${{ inputs.legacy }}
         run: |
           TARGET_DATE=${REQUESTED_END:-$(date -u -d yesterday +%F)}
           if [ "$HISTORY" != "true" ] && [ -n "$REQUESTED_START" ]; then
             START_DATE="$REQUESTED_START"
           else
-            WINDOW=$(TARGET_DATE="$TARGET_DATE" HISTORY="$HISTORY" ../.venv/bin/python - <<'PY'
+            WINDOW=$(TARGET_DATE="$TARGET_DATE" HISTORY="$HISTORY" LEGACY="$LEGACY" ../.venv/bin/python - <<'PY'
           import asyncio
           import os
           from datetime import date, datetime, timedelta
@@ -84,7 +89,14 @@ jobs:
           async def main():
               target = datetime.strptime(os.environ['TARGET_DATE'], '%Y-%m-%d').date()
               async with SessionLocal() as session:
-                  if os.environ.get('HISTORY') == 'true':
+                  if os.environ.get('LEGACY') == 'true':
+                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.source == 'gdelt_gkg_1', BulkFile.status.in_(['complete', 'unavailable'])))).all()
+                      existing = {batch.date() for batch in batches}
+                      start = date(2013, 4, 1)
+                      while start in existing:
+                          start += timedelta(days=1)
+                      target = min(start + timedelta(days=30), target)
+                  elif os.environ.get('HISTORY') == 'true':
                       batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.status.in_(['complete', 'unavailable'])))).all()
                       existing = {batch.date() for batch in batches}
                       start = date(2015, 2, 19)
@@ -115,7 +127,11 @@ jobs:
           fi
           ../.venv/bin/alembic upgrade head
           if [ -n "$START_DATE" ]; then
-            ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
+            if [ "$LEGACY" = "true" ]; then
+              ../.venv/bin/python -m app.gdelt_gkg1 --date "$START_DATE" --end-date "$TARGET_DATE"
+            else
+              ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
+            fi
           fi
       - name: Generate Chinese content and static website
         working-directory: backend

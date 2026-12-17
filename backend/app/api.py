@@ -571,11 +571,11 @@ async def collection_status(session: AsyncSession = Depends(get_session)):
         .order_by(func.count(func.distinct(MediaArticleContext.article_id)).desc(), Country.code)
     )).all()
     bulk_candidate_count = await session.scalar(select(func.count(BulkCandidate.id))) or 0
-    coverage_task_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source == "gdelt_gkg_2")) or 0
-    completed_coverage_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source == "gdelt_gkg_2", CollectionRun.status.in_(["complete", "no_result", "source_unavailable"]))) or 0
+    coverage_task_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source.in_(["gdelt_gkg_2", "gdelt_gkg_1"]))) or 0
+    completed_coverage_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source.in_(["gdelt_gkg_2", "gdelt_gkg_1"]), CollectionRun.status.in_(["complete", "no_result", "source_unavailable"]))) or 0
     coverage_rows = (await session.execute(
         select(CollectionRun.theme, CollectionRun.status, CollectionRun.records_returned)
-        .where(CollectionRun.source == "gdelt_gkg_2")
+        .where(CollectionRun.source.in_(["gdelt_gkg_2", "gdelt_gkg_1"]))
     )).all()
     theme_coverage = []
     for theme in sorted({row[0] for row in coverage_rows}):
