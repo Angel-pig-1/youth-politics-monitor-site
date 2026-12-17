@@ -238,9 +238,17 @@ async def main() -> None:
     parser.add_argument("--model", default="gemma3:12b")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--batch-size", type=int, default=1, choices=range(1, 9))
+    parser.add_argument("--region", choices=("all", "europe"), default="all")
+    parser.add_argument("--country", help="按事件国家代码处理，例如 FR")
     args = parser.parse_args()
     async with SessionLocal() as session:
         statement = select(BulkCandidate.id).where(BulkCandidate.url.is_not(None)).order_by(BulkCandidate.seen_at.desc(), BulkCandidate.id)
+        if args.region == "europe" or args.country:
+            statement = statement.join(EventCandidate, EventCandidate.bulk_candidate_id == BulkCandidate.id)
+            if args.region == "europe":
+                statement = statement.where(EventCandidate.country_code != "US")
+            if args.country:
+                statement = statement.where(EventCandidate.country_code == args.country.upper())
         if args.retry_failed:
             statement = statement.outerjoin(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(ArticleContent.generated_json.is_(None)).order_by((ArticleContent.content_status == "fetched").desc(), BulkCandidate.seen_at.desc(), BulkCandidate.id)
         else:
