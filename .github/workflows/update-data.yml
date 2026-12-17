@@ -152,6 +152,16 @@ jobs:
           git add docs
           if ! git diff --cached --quiet; then
             git commit -m "Update public data $(date -u +%F)"
-            git pull --no-rebase origin main
+            if ! git pull --no-rebase origin main; then
+              if [ -f .git/MERGE_HEAD ]; then
+                git merge --abort
+                git reset --hard origin/main
+                (cd backend && ../.venv/bin/python -m app.static_site)
+                git add docs
+                if ! git diff --cached --quiet; then
+                  git commit -m "Regenerate public data $(date -u +%F)"
+                fi
+              fi
+            fi
             git push origin main
           fi
