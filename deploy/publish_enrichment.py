@@ -2,6 +2,7 @@ import base64
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -15,11 +16,21 @@ def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
 
 
+def run_with_retries(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    for attempt in range(3):
+        try:
+            return run(command, **kwargs)
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
 def main() -> None:
     run([str(ROOT / ".venv" / "bin" / "python"), "-m", "app.static_site"], cwd=ROOT / "backend")
     local_path = ROOT / DATA_PATH
     local = json.loads(local_path.read_text(encoding="utf-8"))
-    current = json.loads(run(["gh", "api", f"repos/{REPO}/contents/{DATA_PATH}"]).stdout)
+    current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{DATA_PATH}"]).stdout)
     remote = json.loads(base64.b64decode(current["content"]))
     merged = {**remote, **local}
     for generated in merged.values():
@@ -32,11 +43,11 @@ def main() -> None:
             "sha": current["sha"],
             "branch": "main",
         }
-        result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{DATA_PATH}", "--input", "-"], input=json.dumps(payload))
+        result = run_with_retries(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{DATA_PATH}", "--input", "-"], input=json.dumps(payload))
         commit = json.loads(result.stdout)["commit"]["sha"]
     else:
         commit = current["sha"]
-    run(["git", "fetch", "origin", "main"], cwd=PUBLIC)
+    run_with_retries(["git", "fetch", "origin", "main"], cwd=PUBLIC)
     run(["git", "merge", "--ff-only", "origin/main"], cwd=PUBLIC)
     shutil.copyfile(local_path, PUBLIC / DATA_PATH)
     print(json.dumps({"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}, ensure_ascii=False))
