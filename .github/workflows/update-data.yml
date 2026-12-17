@@ -2,6 +2,15 @@ name: update-public-data
 
 on:
   workflow_dispatch:
+    inputs:
+      start_date:
+        description: '开始日期（YYYY-MM-DD），留空则接续最近采集'
+        required: false
+        type: string
+      end_date:
+        description: '结束日期（YYYY-MM-DD），留空则为昨天'
+        required: false
+        type: string
   schedule:
     - cron: "17 18 * * *"
 
@@ -33,9 +42,15 @@ jobs:
           gh release download data-snapshot --pattern youth_politics.db --dir backend/data --clobber
       - name: Collect recent data and generate Chinese content
         working-directory: backend
+        env:
+          REQUESTED_START: ${{ inputs.start_date }}
+          REQUESTED_END: ${{ inputs.end_date }}
         run: |
-          TARGET_DATE=$(date -u -d yesterday +%F)
-          START_DATE=$(TARGET_DATE="$TARGET_DATE" ../.venv/bin/python - <<'PY'
+          TARGET_DATE=${REQUESTED_END:-$(date -u -d yesterday +%F)}
+          if [ -n "$REQUESTED_START" ]; then
+            START_DATE="$REQUESTED_START"
+          else
+            START_DATE=$(TARGET_DATE="$TARGET_DATE" ../.venv/bin/python - <<'PY'
           import asyncio
           import os
           from datetime import datetime, timedelta, timezone
@@ -54,6 +69,17 @@ jobs:
           asyncio.run(main())
           PY
           )
+          fi
+          if [ -n "$START_DATE" ]; then
+            ../.venv/bin/python - "$START_DATE" "$TARGET_DATE" <<'PY'
+          import sys
+          from datetime import date
+          start = date.fromisoformat(sys.argv[1])
+          end = date.fromisoformat(sys.argv[2])
+          assert start <= end, '开始日期不能晚于结束日期'
+          assert (end - start).days <= 30, '单次手动采集最多31天'
+          PY
+          fi
           ../.venv/bin/alembic upgrade head
           if [ -n "$START_DATE" ]; then
             ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
