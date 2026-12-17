@@ -93,6 +93,8 @@ async def load_data() -> dict:
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
         sources = (await session.scalars(select(Source).order_by(Source.published_at.desc().nullslast()))).all()
         files_count = await session.scalar(select(func.count(BulkFile.id))) or 0
+        files_complete = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "complete")) or 0
+        files_unavailable = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "unavailable")) or 0
         raw_rows = await session.scalar(select(func.sum(BulkFile.total_rows))) or 0
         coverage_rows = (await session.execute(select(CollectionRun.theme, CollectionRun.status, CollectionRun.records_returned).where(CollectionRun.source == "gdelt_gkg_2"))).all()
         country_counts = Counter(code for event in events for code in event["countries"])
@@ -100,7 +102,8 @@ async def load_data() -> dict:
         return {
             "events": events, "countries": countries, "statistics": statistic_rows, "media": media,
             "organizations": organizations, "movements": movements, "transmissions": transmissions,
-            "sources": sources, "files_count": files_count, "raw_rows": raw_rows,
+            "sources": sources, "files_count": files_count, "files_complete": files_complete,
+            "files_unavailable": files_unavailable, "raw_rows": raw_rows,
             "coverage_rows": coverage_rows, "country_counts": country_counts, "risk": risk,
         }
 
@@ -176,10 +179,12 @@ def build_collection(data: dict) -> None:
         rows = [row for row in data["coverage_rows"] if row[0] == theme]
         links = sum(row[2] for row in rows)
         empty = sum(row[1] == "no_result" for row in rows)
-        theme_html.append(f'<a href="events.html?issue={e(label)}"><strong>{label}</strong><span>{links:,} 条资料关联</span><div>{len(rows):,} 项任务 · {empty:,} 项无匹配</div></a>')
+        missing = sum(row[1] == "source_unavailable" for row in rows)
+        missing_text = f" · {missing:,} 项上游缺失" if missing else ""
+        theme_html.append(f'<a href="events.html?issue={e(label)}"><strong>{label}</strong><span>{links:,} 条资料关联</span><div>{len(rows):,} 项任务 · {empty:,} 项无匹配{missing_text}</div></a>')
     content = page_header("COLLECTION STATUS / 运行状态", "采集运行情况", "覆盖欧洲51国，集中展示数据规模、原始文件和采集进度。")
     content += stat_strip([(len(data["media"]), "DOC 新闻文章", "media.html"), (len(data["events"]) + len(data["media"]), "公开资料总数", "events.html"), ("49 / 51", "有匹配资料的欧洲国家", "countries.html"), (f"{len(data['coverage_rows']):,}", "已完成国别议题任务", "collection.html")], "collection-stats")
-    content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_count"]:,}</strong><span>已完成批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="media.html">查看494条DOC新闻 →</a></section>'
+    content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_complete"]:,} / {data["files_count"]:,}</strong><span>完成/登记批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="media.html">查看494条DOC新闻 →</a></section>'
     write_page("collection.html", "采集运行", content)
 
 

@@ -568,7 +568,7 @@ async def collection_status(session: AsyncSession = Depends(get_session)):
     )).all()
     bulk_candidate_count = await session.scalar(select(func.count(BulkCandidate.id))) or 0
     coverage_task_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source == "gdelt_gkg_2")) or 0
-    completed_coverage_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source == "gdelt_gkg_2", CollectionRun.status.in_(["complete", "no_result"]))) or 0
+    completed_coverage_count = await session.scalar(select(func.count(CollectionRun.id)).where(CollectionRun.source == "gdelt_gkg_2", CollectionRun.status.in_(["complete", "no_result", "source_unavailable"]))) or 0
     coverage_rows = (await session.execute(
         select(CollectionRun.theme, CollectionRun.status, CollectionRun.records_returned)
         .where(CollectionRun.source == "gdelt_gkg_2")
@@ -581,6 +581,7 @@ async def collection_status(session: AsyncSession = Depends(get_session)):
             "tasks": len(rows),
             "candidate_links": sum(row[2] for row in rows),
             "no_result": sum(row[1] == "no_result" for row in rows),
+            "source_unavailable": sum(row[1] == "source_unavailable" for row in rows),
         })
     bulk_file_count = await session.scalar(select(func.count(BulkFile.id))) or 0
     bulk_complete_files = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "complete")) or 0
