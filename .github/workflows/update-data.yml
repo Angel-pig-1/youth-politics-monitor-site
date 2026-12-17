@@ -67,7 +67,6 @@ jobs:
           fi
       - name: Collect recent data and generate Chinese content
         working-directory: backend
-        continue-on-error: true
         env:
           REQUESTED_START: ${{ inputs.start_date }}
           REQUESTED_END: ${{ inputs.end_date }}
@@ -97,7 +96,7 @@ jobs:
                           start += timedelta(days=1)
                       target = min(start + timedelta(days=60), target)
                   elif os.environ.get('HISTORY') == 'true':
-                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.status.in_(['complete', 'unavailable'])))).all()
+                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.source == 'gdelt_gkg_2', BulkFile.status.in_(['complete', 'unavailable'])))).all()
                       existing = {batch.date() for batch in batches}
                       start = date(2015, 2, 19)
                       while start in existing:
@@ -118,11 +117,13 @@ jobs:
           if [ -n "$START_DATE" ]; then
             ../.venv/bin/python - "$START_DATE" "$TARGET_DATE" <<'PY'
           import sys
+          import os
           from datetime import date
           start = date.fromisoformat(sys.argv[1])
           end = date.fromisoformat(sys.argv[2])
           assert start <= end, '开始日期不能晚于结束日期'
-          assert (end - start).days <= 30, '单次手动采集最多31天'
+          limit = 60 if os.environ.get('HISTORY') == 'true' or os.environ.get('LEGACY') == 'true' else 30
+          assert (end - start).days <= limit, f'本次采集最多{limit + 1}天'
           PY
           fi
           ../.venv/bin/alembic upgrade head
