@@ -61,7 +61,7 @@ function renderEvents() {
   const start = (currentEventPage - 1) * eventPageSize;
   const items = filteredEvents.slice(start, start + eventPageSize);
   eventTotal.textContent = filteredEvents.length.toLocaleString("zh-CN");
-  eventPage.textContent = `第 ${currentEventPage} / ${pages} 页`;
+  eventPage.textContent = `第 ${currentEventPage} / ${pages} 页 · 原文简述 ${eventRecords.filter((event) => event.enriched).length.toLocaleString("zh-CN")}`;
   eventList.innerHTML = items.length ? items.map((event) => {
     const source = safeEventUrl(event.source);
     return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><strong>公开资料</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
@@ -93,7 +93,10 @@ fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
   return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
 }).then((records) => {
   return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
-    eventRecords = records.map((event) => overrides[event.id] ? {...event, ...overrides[event.id]} : event);
+    eventRecords = records.map((event) => {
+      const original = overrides[event.id];
+      return original ? {...event, title:original.title_zh, summary:original.summary_zh, analysis:original.analysis, enriched:true} : event;
+    });
     filterEventRecords();
   });
 }).catch(() => {
