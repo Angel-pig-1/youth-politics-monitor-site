@@ -216,7 +216,7 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             elif defer_generation:
                 record.content_status = "fetched"
             else:
-                async with asyncio.timeout(240):
+                async with asyncio.timeout(600):
                     generated = await generate_chinese(ollama, model, extracted["title"] or candidate.url, extracted["text"])
                 await apply_generated(session, candidate, record, generated)
             record.fetched_at = utc_now()
@@ -295,7 +295,7 @@ async def main() -> None:
                                 if article["id"] in partial:
                                     generated = partial[article["id"]]
                                 else:
-                                    async with asyncio.timeout(240):
+                                    async with asyncio.timeout(600):
                                         generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
                                 await save_generated(article["id"], generated)
                                 article["status"] = "ready"
