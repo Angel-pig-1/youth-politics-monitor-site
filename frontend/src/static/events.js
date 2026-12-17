@@ -92,8 +92,10 @@ fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
   }
   return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
 }).then((records) => {
-  eventRecords = records;
-  filterEventRecords();
+  return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
+    eventRecords = records.map((event) => overrides[event.id] ? {...event, ...overrides[event.id]} : event);
+    filterEventRecords();
+  });
 }).catch(() => {
   eventList.innerHTML = '<div class="empty-state"><h2>事件数据读取失败</h2><p>请刷新页面重试。</p></div>';
 });

@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from .config import BASE_DIR
 from .database import SessionLocal
-from .models import BulkCandidate, BulkCandidateCountry, BulkFile, CollectionRun, Country, CountryStatistic, EventCandidate, MediaArticle, MediaArticleContext, Movement, Organization, Source, Transmission
+from .models import ArticleContent, BulkCandidate, BulkCandidateCountry, BulkFile, CollectionRun, Country, CountryStatistic, EventCandidate, MediaArticle, MediaArticleContext, Movement, Organization, Source, Transmission
 from .risk_focus import get_risk_focus
 
 
@@ -99,6 +99,13 @@ async def load_data() -> dict:
         coverage_records = (await session.scalars(select(CollectionRun).where(CollectionRun.source.in_(["gdelt_gkg_2", "gdelt_gkg_1"])))).all()
         coverage_rows = [(run.theme, run.status, run.records_returned) for run in coverage_records]
         country_counts = Counter(code for event in events for code in event["countries"])
+        enrichment_rows = (await session.execute(
+            select(EventCandidate.id, ArticleContent.generated_json)
+            .join(BulkCandidate, BulkCandidate.id == EventCandidate.bulk_candidate_id)
+            .join(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id)
+            .where(ArticleContent.generated_json.is_not(None))
+        )).all()
+        enrichment = {event_id: generated for event_id, generated in enrichment_rows if generated}
         risk = await get_risk_focus(session)
         return {
             "events": events, "countries": countries, "statistics": statistic_rows, "media": media,
@@ -106,6 +113,7 @@ async def load_data() -> dict:
             "sources": sources, "files_count": files_count, "files_complete": files_complete,
             "files_unavailable": files_unavailable, "raw_rows": raw_rows,
             "coverage_rows": coverage_rows, "coverage_records": coverage_records, "country_counts": country_counts, "risk": risk,
+            "enrichment": enrichment,
         }
 
 
@@ -115,6 +123,8 @@ def write_data(data: dict) -> None:
     (data_dir / "events.json").write_text(json.dumps(data["events"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (data_dir / "events.json.gz").write_bytes(gzip.compress((data_dir / "events.json").read_bytes(), compresslevel=9, mtime=0))
     (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    if data["enrichment"]:
+        (data_dir / "enrichment.json").write_text(json.dumps(data["enrichment"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     with (data_dir / "event-archive.csv").open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
         writer.writerow(["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "event_type", "relevance_level", "source_url", "review_status"])
