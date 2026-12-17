@@ -126,8 +126,8 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
     prompt = f"""你是政治监测资料编辑。根据原始报道生成准确、具体、可读的中文内容。只输出JSON，不要添加原文没有的事实。
 字段要求：
 - title_zh：准确中文标题，不超过35字。
-- summary_zh：60—120字，说明实际人物、青年组织、行动、议题、地点或诉求。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
-- analysis：用简洁中文说明该资料与当前青年政治行动数据库的关系，不能把历史回顾当作报道日期的新事件。
+- summary_zh：60—100字，只写实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 原始标题：{title}
 原始正文：{text[:12000]}
 """
@@ -138,8 +138,8 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
     prompt = """你是政治监测资料编辑。逐篇根据原始报道生成准确、具体、可读的中文内容，不得在不同资料间混用事实。
 只输出JSON数组，每篇一项，包含id、title_zh、summary_zh、analysis四个字段，不要输出其他文字。
 - title_zh：准确中文标题，不超过35字。
-- summary_zh：60—120字，写明该篇实际人物、青年组织、行动、地点和诉求；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
-- analysis：用简洁中文说明该篇与当前青年政治行动数据库的关系，不能把历史回顾当作报道日期的新事件。
+- summary_zh：60—100字，只写该篇实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 资料如下：
 """
     for article in articles:
@@ -209,7 +209,18 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             extracted = extract_article(text_content)
             record.title_original = extracted["title"] or None
             record.content_text = extracted["text"] or None
-            if len(extracted["text"]) < 200:
+            duplicate = None
+            if len(extracted["text"]) >= 200:
+                duplicate = await session.scalar(select(ArticleContent).where(
+                    ArticleContent.candidate_id != candidate.id,
+                    ArticleContent.content_status == "ready",
+                    ArticleContent.title_original == record.title_original,
+                    ArticleContent.content_text == record.content_text,
+                    ArticleContent.generated_json.is_not(None),
+                ).limit(1))
+            if duplicate:
+                await apply_generated(session, candidate, record, duplicate.generated_json)
+            elif len(extracted["text"]) < 200:
                 record.content_status = "insufficient_content"
                 record.error = "可提取正文不足200字"
                 candidate.analysis_text = "原文已保存，但可提取正文不足，暂未生成中文简述。"
@@ -222,6 +233,8 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             record.fetched_at = utc_now()
             await session.commit()
             result = {"id": candidate_id, "status": record.content_status, "title": candidate.title_zh}
+            if duplicate:
+                result["reused"] = True
             if defer_generation and record.content_status == "fetched":
                 result.update({"title": extracted["title"] or candidate.url, "text": extracted["text"]})
             return result
