@@ -85,6 +85,9 @@ jobs:
           if [ -n "$START_DATE" ]; then
             ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
           fi
+      - name: Generate Chinese content and static website
+        working-directory: backend
+        run: |
           ../.venv/bin/python -m app.content_analysis
           ../.venv/bin/python -m app.event_candidates
           ../.venv/bin/python -m app.static_site
