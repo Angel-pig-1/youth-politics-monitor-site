@@ -39,7 +39,11 @@ jobs:
       - name: Download latest public snapshot
         run: |
           mkdir -p backend/data
-          gh release download data-snapshot --pattern youth_politics.db --dir backend/data --clobber
+          if gh release download data-snapshot --pattern youth_politics.db.gz --dir backend/data --clobber; then
+            gzip -dc backend/data/youth_politics.db.gz > backend/data/youth_politics.db
+          else
+            gh release download data-snapshot --pattern youth_politics.db --dir backend/data --clobber
+          fi
       - name: Collect recent data and generate Chinese content
         working-directory: backend
         continue-on-error: true
@@ -106,7 +110,9 @@ jobs:
           assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
           PY
       - name: Save latest public snapshot
-        run: gh release upload data-snapshot backend/data/youth_politics.db --clobber
+        run: |
+          gzip -c -9 backend/data/youth_politics.db > backend/data/youth_politics.db.gz
+          gh release upload data-snapshot backend/data/youth_politics.db.gz --clobber
       - name: Publish updated website
         run: |
           git config user.name 'Youth Politics Monitor'
