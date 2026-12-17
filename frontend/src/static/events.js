@@ -93,7 +93,10 @@ fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
   return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
 }).then((records) => {
   return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
-    eventRecords = records.map((event) => overrides[event.id] ? {...event, ...overrides[event.id], enriched:true} : event);
+    eventRecords = records.map((event) => {
+      const original = overrides[event.id];
+      return original ? {...event, title:original.title_zh, summary:original.summary_zh, analysis:original.analysis, enriched:true} : event;
+    });
     filterEventRecords();
   });
 }).catch(() => {
