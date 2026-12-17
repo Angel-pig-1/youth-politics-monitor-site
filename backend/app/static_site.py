@@ -229,7 +229,7 @@ async def main() -> None:
     assets = OUTPUT_DIR / "assets"
     assets.mkdir(exist_ok=True)
     shutil.copyfile(css_source, assets / "site.css")
-    shutil.copyfile(BASE_DIR.parent / "frontend" / "public" / "center-mark-line.png", assets / "center-mark-line.png")
+    shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / "center-mark-line.png", assets / "center-mark-line.png")
     for script in ("events.js", "countries.js", "media.js"):
         shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / script, assets / script)
     print(json.dumps({"output": str(OUTPUT_DIR), "events": len(data["events"]), "media": len(data["media"]), "focus": data["risk"]["total"]}, ensure_ascii=False))
