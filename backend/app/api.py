@@ -449,7 +449,7 @@ async def list_event_candidates(
             "slug": candidate.slug,
             "title_zh": candidate.title_zh,
             "summary_zh": candidate.summary_zh,
-            "analysis_text": f"相关性{candidate.relevance_level}。{candidate.location_note}{candidate.youth_evidence}",
+            "analysis_text": candidate.analysis_text or f"相关性{candidate.relevance_level}。{candidate.location_note}{candidate.youth_evidence}",
             "event_date": candidate.event_date.isoformat(),
             "country_code": candidate.country_code,
             "country_name": candidate.country_name,

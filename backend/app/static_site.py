@@ -79,7 +79,7 @@ async def load_data() -> dict:
             "countries": list(dict.fromkeys(link.country_code for link in bulk.country_links)),
             "issues": event.issues,
             "summary": event.summary_zh,
-            "analysis": f"相关性{event.relevance_level}。{event.location_note}{event.youth_evidence}",
+            "analysis": bulk.analysis_text or f"相关性{event.relevance_level}。{event.location_note}{event.youth_evidence}",
             "source": event.source_url,
             "status": review_status,
         } for event, review_status in event_rows for bulk in [event.bulk_candidate]]

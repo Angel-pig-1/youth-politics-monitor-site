@@ -420,8 +420,27 @@ class EventCandidate(Base, TimestampMixin):
     review_status: Mapped[str] = mapped_column(String(30), default="unreviewed", index=True)
     original_text: Mapped[str] = mapped_column(Text)
     source_url: Mapped[str] = mapped_column(Text)
+    analysis_text: Mapped[str | None] = mapped_column(Text)
     bulk_candidate_id: Mapped[str] = mapped_column(ForeignKey("bulk_candidates.id", ondelete="CASCADE"), unique=True)
     bulk_candidate: Mapped[BulkCandidate] = relationship()
+
+
+class ArticleContent(Base, TimestampMixin):
+    __tablename__ = "article_contents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    candidate_id: Mapped[str] = mapped_column(ForeignKey("bulk_candidates.id", ondelete="CASCADE"), unique=True, index=True)
+    url: Mapped[str] = mapped_column(Text)
+    final_url: Mapped[str | None] = mapped_column(Text)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    title_original: Mapped[str | None] = mapped_column(Text)
+    content_text: Mapped[str | None] = mapped_column(Text)
+    raw_path: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    content_status: Mapped[str] = mapped_column(String(40), index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    generated_json: Mapped[dict | None] = mapped_column(JSON)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class Transmission(Base, TimestampMixin):
