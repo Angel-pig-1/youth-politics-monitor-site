@@ -27,7 +27,7 @@ THEME_NAMES = {
 NAVIGATION = [
     ("index.html", "首页"), ("focus.html", "重点资料库"), ("events.html", "动态事件"),
     ("countries.html", "欧洲国家"), ("organizations.html", "组织网络"),
-    ("network.html", "传导分析"), ("collection.html", "采集运行"), ("methods.html", "数据说明"),
+    ("network.html", "传导分析"), ("collection.html", "采集运行"), ("calendar.html", "逐日日历"), ("methods.html", "数据说明"),
 ]
 
 
@@ -96,7 +96,8 @@ async def load_data() -> dict:
         files_complete = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "complete")) or 0
         files_unavailable = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "unavailable")) or 0
         raw_rows = await session.scalar(select(func.sum(BulkFile.total_rows))) or 0
-        coverage_rows = (await session.execute(select(CollectionRun.theme, CollectionRun.status, CollectionRun.records_returned).where(CollectionRun.source == "gdelt_gkg_2"))).all()
+        coverage_records = (await session.scalars(select(CollectionRun).where(CollectionRun.source == "gdelt_gkg_2"))).all()
+        coverage_rows = [(run.theme, run.status, run.records_returned) for run in coverage_records]
         country_counts = Counter(code for event in events for code in event["countries"])
         risk = await get_risk_focus(session)
         return {
@@ -104,7 +105,7 @@ async def load_data() -> dict:
             "organizations": organizations, "movements": movements, "transmissions": transmissions,
             "sources": sources, "files_count": files_count, "files_complete": files_complete,
             "files_unavailable": files_unavailable, "raw_rows": raw_rows,
-            "coverage_rows": coverage_rows, "country_counts": country_counts, "risk": risk,
+            "coverage_rows": coverage_rows, "coverage_records": coverage_records, "country_counts": country_counts, "risk": risk,
         }
 
 
@@ -146,7 +147,7 @@ def build_events(data: dict) -> None:
     years = sorted({event["date"][:4] for event in data["events"]}, reverse=True)
     year_options = "".join(f"<option>{year}</option>" for year in years)
     content = page_header("EVENT ARCHIVE / 事件档案", "美欧青年政治事件库", "汇集公开资料中的青年政治行动，按中文关键词、国家、议题和年份直接检索。")
-    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="data/event-archive.csv" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js" defer></script>'''
+    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><label><span>具体日期</span><input type="date" name="date"></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="data/event-archive.csv" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js" defer></script>'''
     write_page("events.html", "事件数据库", content)
 
 
@@ -184,7 +185,7 @@ def build_collection(data: dict) -> None:
         theme_html.append(f'<a href="events.html?issue={e(label)}"><strong>{label}</strong><span>{links:,} 条资料关联</span><div>{len(rows):,} 项任务 · {empty:,} 项无匹配{missing_text}</div></a>')
     content = page_header("COLLECTION STATUS / 运行状态", "采集运行情况", "覆盖欧洲51国，集中展示数据规模、原始文件和采集进度。")
     content += stat_strip([(len(data["media"]), "DOC 新闻文章", "media.html"), (len(data["events"]) + len(data["media"]), "公开资料总数", "events.html"), ("49 / 51", "有匹配资料的欧洲国家", "countries.html"), (f"{len(data['coverage_rows']):,}", "已完成国别议题任务", "collection.html")], "collection-stats")
-    content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_complete"]:,} / {data["files_count"]:,}</strong><span>完成/登记批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="media.html">查看494条DOC新闻 →</a></section>'
+    content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_complete"]:,} / {data["files_count"]:,}</strong><span>完成/登记批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="calendar.html">查看逐日采集日历 →</a> <a class="text-link" href="media.html">查看DOC新闻 →</a></section>'
     write_page("collection.html", "采集运行", content)
 
 
@@ -229,13 +230,15 @@ async def main() -> None:
     build_organizations(data)
     build_network(data)
     build_methods(data)
+    from .coverage_calendar import build_calendar
+    build_calendar(data)
     (OUTPUT_DIR / ".nojekyll").write_text("", encoding="utf-8")
     css_source = BASE_DIR.parent / "frontend" / "src" / "static" / "site.css"
     assets = OUTPUT_DIR / "assets"
     assets.mkdir(exist_ok=True)
     shutil.copyfile(css_source, assets / "site.css")
     shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / "center-mark-line.png", assets / "center-mark-line.png")
-    for script in ("events.js", "countries.js", "media.js"):
+    for script in ("events.js", "countries.js", "media.js", "calendar.js"):
         shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / script, assets / script)
     print(json.dumps({"output": str(OUTPUT_DIR), "events": len(data["events"]), "media": len(data["media"]), "focus": data["risk"]["total"]}, ensure_ascii=False))
 
