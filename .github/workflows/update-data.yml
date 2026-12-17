@@ -1,0 +1,88 @@
+name: update-public-data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 18 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-data-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install collector
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r backend/requirements.txt
+      - name: Download latest public snapshot
+        run: |
+          mkdir -p backend/data
+          gh release download data-snapshot --pattern youth_politics.db --dir backend/data --clobber
+      - name: Collect recent data and generate Chinese content
+        working-directory: backend
+        run: |
+          TARGET_DATE=$(date -u -d yesterday +%F)
+          START_DATE=$(TARGET_DATE="$TARGET_DATE" ../.venv/bin/python - <<'PY'
+          import asyncio
+          import os
+          from datetime import datetime, timedelta, timezone
+          from sqlalchemy import func, select
+          from app.database import SessionLocal
+          from app.models import BulkFile
+
+          async def main():
+              target = datetime.strptime(os.environ['TARGET_DATE'], '%Y-%m-%d').date()
+              async with SessionLocal() as session:
+                  latest = await session.scalar(select(func.max(BulkFile.batch_time)).where(BulkFile.status == 'complete'))
+              start = latest.date() + timedelta(days=1) if latest else target
+              start = max(start, target - timedelta(days=6))
+              print(start.isoformat() if start <= target else '')
+
+          asyncio.run(main())
+          PY
+          )
+          ../.venv/bin/alembic upgrade head
+          if [ -n "$START_DATE" ]; then
+            ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
+          fi
+          ../.venv/bin/python -m app.content_analysis
+          ../.venv/bin/python -m app.event_candidates
+          ../.venv/bin/python -m app.static_site
+      - name: Verify public data
+        run: |
+          node --check docs/assets/events.js
+          python - <<'PY'
+          import csv, gzip, json
+          from pathlib import Path
+          root = Path('docs')
+          events = json.loads(gzip.decompress((root / 'data/events.json.gz').read_bytes()))
+          assert len(events) >= 17061
+          assert len(list((root / 'countries').glob('*.html'))) == 51
+          with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
+              assert sum(1 for _ in csv.DictReader(file)) == len(events)
+          assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
+          PY
+      - name: Save latest public snapshot
+        run: gh release upload data-snapshot backend/data/youth_politics.db --clobber
+      - name: Publish updated website
+        run: |
+          git config user.name 'Youth Politics Monitor'
+          git config user.email 'actions@users.noreply.github.com'
+          git add docs
+          if ! git diff --cached --quiet; then
+            git commit -m "Update public data $(date -u +%F)"
+            git push origin main
+          fi

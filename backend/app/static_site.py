@@ -1,0 +1,239 @@
+import asyncio
+import csv
+import gzip
+import html
+import json
+import shutil
+from collections import Counter
+from pathlib import Path
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
+
+from .config import BASE_DIR
+from .database import SessionLocal
+from .models import BulkCandidate, BulkCandidateCountry, BulkFile, CollectionRun, Country, CountryStatistic, EventCandidate, MediaArticle, MediaArticleContext, Movement, Organization, Source, Transmission
+from .risk_focus import get_risk_focus
+
+
+OUTPUT_DIR = BASE_DIR.parent / "docs"
+THEME_NAMES = {
+    "climate": "气候行动",
+    "cost_of_living": "劳工与生活成本",
+    "campus_gaza": "校园与国际冲突",
+    "antiracism": "反种族主义",
+    "right_wing_youth": "右翼青年",
+}
+NAVIGATION = [
+    ("index.html", "首页"), ("focus.html", "重点资料库"), ("events.html", "动态事件"),
+    ("countries.html", "欧洲国家"), ("organizations.html", "组织网络"),
+    ("network.html", "传导分析"), ("collection.html", "采集运行"), ("methods.html", "数据说明"),
+]
+
+
+def e(value) -> str:
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def write_page(filename: str, title: str, content: str, prefix: str = "") -> None:
+    path = OUTPUT_DIR / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    navigation = "".join(f'<a href="{prefix}{href}">{label}</a>' for href, label in NAVIGATION)
+    document = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="美欧青年政治行动、组织网络、议题传播与政策回应数据平台"><title>{e(title)} · 美欧青年政治动态监测</title><link rel="stylesheet" href="{prefix}assets/site.css"></head><body><header class="site-header"><div class="header-inner"><a href="{prefix}index.html" class="brand"><span class="brand-mark"><img src="{prefix}assets/center-mark-line.png" alt="" width="48" height="48"></span><span><strong>美欧青年政治动态监测</strong><small>北京外国语大学</small></span></a><nav aria-label="主导航">{navigation}</nav><div class="header-edition">监测平台 · 2026</div></div></header><main class="site-main">{content}</main><footer class="site-footer"><div><strong>美欧青年政治动态监测</strong><span>YOUTH POLITICS MONITOR</span></div><p>北京外国语大学欧盟与区域发展研究中心</p></footer></body></html>'''
+    path.write_text(document, encoding="utf-8")
+
+
+def page_header(eyebrow: str, title: str, description: str) -> str:
+    return f'<section class="page-heading"><div class="eyebrow">{e(eyebrow)}</div><h1>{e(title)}</h1><p>{e(description)}</p></section>'
+
+
+def stat_strip(items: list[tuple], class_name: str = "") -> str:
+    return f'<section class="stat-strip {class_name}">' + "".join(f'<a href="{e(href)}"><strong>{e(value)}</strong><span>{e(label)}</span></a>' for value, label, href in items) + '</section>'
+
+
+def risk_card(item: dict, prefix: str = "") -> str:
+    year = "&year=2024" if item["category"] == "已发生风险分析" else ""
+    issues = "".join(f"<span>{e(issue)}</span>" for issue in item["issues"])
+    return f'''<a class="risk-card" href="{prefix}events.html?country={item['country_code']}{year}"><div class="risk-card-top"><span>{e(item['category'])}</span><strong>{item['country_code']}</strong></div><h3>{e(item['country_name'])}</h3><div class="risk-numbers"><div><strong>{item['latest_count']:,}</strong><span>2024年关联行动</span></div><div><strong>{item['total_count']:,}</strong><span>累计关联行动</span></div></div><div class="tag-list">{issues}</div><p>{e(item['analysis'])}</p><strong class="risk-entry">进入国家事件档案 →</strong></a>'''
+
+
+def bar_rows(counter: Counter, limit: int = 8) -> str:
+    maximum = max(counter.values(), default=1)
+    return "".join(f'<div><div><span>{e(label)}</span><strong>{value:,}</strong></div><div class="bar-track"><span style="width:{value / maximum * 100:.1f}%"></span></div></div>' for label, value in counter.most_common(limit))
+
+
+async def load_data() -> dict:
+    async with SessionLocal() as session:
+        event_rows = (await session.execute(
+            select(EventCandidate, BulkCandidate.review_status)
+            .join(BulkCandidate, BulkCandidate.id == EventCandidate.bulk_candidate_id)
+            .options(selectinload(EventCandidate.bulk_candidate).selectinload(BulkCandidate.country_links))
+            .order_by(EventCandidate.event_date.desc(), EventCandidate.id)
+        )).unique().all()
+        events = [{
+            "id": event.id,
+            "title": event.title_zh,
+            "date": event.event_date.isoformat(),
+            "country": event.country_code,
+            "country_name": event.country_name,
+            "countries": list(dict.fromkeys(link.country_code for link in bulk.country_links)),
+            "issues": event.issues,
+            "summary": event.summary_zh,
+            "analysis": f"相关性{event.relevance_level}。{event.location_note}{event.youth_evidence}",
+            "source": event.source_url,
+            "status": review_status,
+        } for event, review_status in event_rows for bulk in [event.bulk_candidate]]
+        countries = (await session.scalars(select(Country).order_by(Country.in_eu.desc(), Country.name_en))).all()
+        statistic_rows = (await session.scalars(
+            select(CountryStatistic).where(CountryStatistic.is_current.is_(True)).options(selectinload(CountryStatistic.source)).order_by(CountryStatistic.indicator_code, CountryStatistic.year)
+        )).all()
+        media = (await session.scalars(select(MediaArticle).options(selectinload(MediaArticle.contexts)).order_by(MediaArticle.seen_at.desc()))).all()
+        organizations = (await session.scalars(select(Organization).options(selectinload(Organization.source)).order_by(Organization.name))).all()
+        movements = (await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all()
+        transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
+        sources = (await session.scalars(select(Source).order_by(Source.published_at.desc().nullslast()))).all()
+        files_count = await session.scalar(select(func.count(BulkFile.id))) or 0
+        raw_rows = await session.scalar(select(func.sum(BulkFile.total_rows))) or 0
+        coverage_rows = (await session.execute(select(CollectionRun.theme, CollectionRun.status, CollectionRun.records_returned).where(CollectionRun.source == "gdelt_gkg_2"))).all()
+        country_counts = Counter(code for event in events for code in event["countries"])
+        risk = await get_risk_focus(session)
+        return {
+            "events": events, "countries": countries, "statistics": statistic_rows, "media": media,
+            "organizations": organizations, "movements": movements, "transmissions": transmissions,
+            "sources": sources, "files_count": files_count, "raw_rows": raw_rows,
+            "coverage_rows": coverage_rows, "country_counts": country_counts, "risk": risk,
+        }
+
+
+def write_data(data: dict) -> None:
+    data_dir = OUTPUT_DIR / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "events.json").write_text(json.dumps(data["events"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    (data_dir / "events.json.gz").write_bytes(gzip.compress((data_dir / "events.json").read_bytes(), compresslevel=9))
+    (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    with (data_dir / "event-archive.csv").open("w", encoding="utf-8-sig", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "event_type", "relevance_level", "source_url", "review_status"])
+        for event in data["events"]:
+            writer.writerow([event["date"], event["country"], event["country_name"], event["title"], event["summary"], "|".join(event["issues"]), "公开资料", "", event["source"], event["status"]])
+
+
+def build_home(data: dict) -> None:
+    events = data["events"]
+    years = Counter(event["date"][:4] for event in events)
+    issue_counts = Counter(issue for event in events for issue in event["issues"])
+    movements = "".join(f'<article><div><span>{e(movement.start_date)}</span></div><h3>{e(movement.name_zh)}</h3><small>{e(movement.name_original)}</small><p>{e(movement.summary)}</p></article>' for movement in data["movements"])
+    content = f'''<section class="hero"><div class="hero-copy"><div class="eyebrow">北京外国语大学欧盟与区域发展研究中心</div><h1>美欧青年政治动态监测</h1><p>持续跟踪美欧青年政治行动、组织网络、议题传播与政策回应，为欧洲研究和政策研判提供数据支撑。</p><div class="hero-actions"><a class="button button-primary" href="events.html">查看动态事件</a><a class="text-link" href="focus.html">重点资料库 →</a></div></div><div class="hero-index"><img class="center-emblem" src="assets/center-mark-line.png" alt="北京外国语大学欧盟与区域发展研究中心线稿标志" width="190" height="190"><div class="index-label">北京外国语大学欧盟与区域发展研究中心</div><dl><div><dt>核心年龄</dt><dd>15—29 岁</dd></div><div><dt>采集时段</dt><dd>{" · ".join(years)}</dd></div><div><dt>观察单元</dt><dd>事件 · 组织 · 关系</dd></div><div><dt>公开事件</dt><dd>{len(events):,} 条</dd></div></dl></div></section>{stat_strip([(len(events), '事件记录', 'events.html'), (len(data['organizations']), '组织与行动者', 'organizations.html'), (len(data['movements']), '运动与动员波次', 'index.html#movements'), (len(data['transmissions']), '传导与联动关系', 'network.html'), (51, '欧洲国家档案', 'countries.html')], 'home-stats')}<section class="dashboard-grid"><div class="panel"><div class="section-heading"><div><span>01 / CHRONOLOGY</span><h2>事件变化</h2></div></div><div class="bar-list">{bar_rows(years, 5)}</div></div><div class="panel"><div class="section-heading"><div><span>02 / ISSUES</span><h2>主要议题</h2></div></div><div class="bar-list">{bar_rows(issue_counts, 5)}</div></div></section><section class="research-callout"><span class="callout-number">6 + 6</span><div><div class="eyebrow">PRIORITY ARCHIVE</div><h2>重点国家风险研判</h2></div><p>按已发生风险与潜在风险分类，集中展示判断依据和国家事件。</p><a class="button button-light" href="focus.html">进入重点资料库</a></section><section id="movements" class="panel" style="margin-top:22px"><div class="section-heading"><div><span>03 / MOVEMENTS</span><h2>重点运动</h2></div></div><div class="movement-list">{movements}</div></section>'''
+    write_page("index.html", "首页", content)
+
+
+def build_focus(data: dict) -> None:
+    risk = data["risk"]
+    observed = "".join(risk_card(item) for item in risk["observed"])
+    potential = "".join(risk_card(item) for item in risk["potential"])
+    content = page_header("PRIORITY ARCHIVE / 重点资料库", "重点国家风险研判", "围绕青年政治行动、社会压力和跨国传导，集中跟踪重点国家。")
+    content += f'<section class="risk-overview"><div><strong>{len(risk["observed"])}</strong><span>已发生风险国家</span></div><div><strong>{len(risk["potential"])}</strong><span>潜在风险国家</span></div><p>{e(risk["method"])}</p></section><section class="risk-section"><div class="risk-section-heading"><h2>已发生风险分析</h2><p>2024年公开行动记录较多，重点分析行动规模、议题叠加与跨国联动。</p></div><div class="risk-grid">{observed}</div></section><section class="risk-section"><div class="risk-section-heading"><h2>潜在风险评估</h2><p>结合青年就业压力、既往行动与敏感议题，识别需要持续跟踪的国家。</p></div><div class="risk-grid">{potential}</div></section>'
+    write_page("focus.html", "重点资料库", content)
+
+
+def build_events(data: dict) -> None:
+    countries = sorted(((country.code, country.name_zh) for country in data["countries"]), key=lambda item: item[1])
+    country_options = "".join(f'<option value="{code}">{e(name)}</option>' for code, name in countries)
+    issue_options = "".join(f'<option value="{e(issue)}">{e(issue)}</option>' for issue in THEME_NAMES.values())
+    years = sorted({event["date"][:4] for event in data["events"]}, reverse=True)
+    year_options = "".join(f"<option>{year}</option>" for year in years)
+    content = page_header("EVENT ARCHIVE / 事件档案", "美欧青年政治事件库", "汇集公开资料中的青年政治行动，按中文关键词、国家、议题和年份直接检索。")
+    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="data/event-archive.csv" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js" defer></script>'''
+    write_page("events.html", "事件数据库", content)
+
+
+def build_countries(data: dict) -> None:
+    stats_by_country = {}
+    for statistic in data["statistics"]:
+        stats_by_country.setdefault(statistic.country_code, []).append(statistic)
+    rows = []
+    for country in data["countries"]:
+        if country.code == "US":
+            continue
+        stats = stats_by_country.get(country.code, [])
+        unemployment = [item for item in stats if item.indicator_code == "SL.UEM.1524.ZS"]
+        latest = unemployment[-1] if unemployment else None
+        count = data["country_counts"].get(country.code, 0)
+        rows.append(f'<tr data-search="{e(country.name_zh)} {e(country.name_en)} {country.code}"><td><a class="country-name" href="countries/{country.code}.html"><span class="country-code">{country.code}</span><strong>{e(country.name_zh)}</strong></a><small>{e(country.name_en)}</small></td><td>{e(country.subregion)}<small>{e(country.capital)}</small></td><td>{f"{latest.value:.1f}%" if latest else "暂无"}<small>{latest.year if latest else ""}</small></td><td><a class="coverage-pill" href="events.html?country={country.code}">{count:,} 条关联事件</a><small>{len({item.year for item in stats})} 个年度指标</small></td></tr>')
+        indicator_cards = "".join(f'<article class="policy-card"><span>{e(item.indicator_code)} · {item.year}</span><h3>{e(item.indicator_name)}</h3><p>{item.value:,} {e(item.unit)} · {e(item.age_range or "来源原始年龄口径")}</p><a class="text-link" href="{e(item.source.url)}" target="_blank" rel="noreferrer">查看来源 →</a></article>' for item in stats)
+        detail = page_header(f"{country.code} / COUNTRY FILE", f"{country.name_zh}青年政治档案", f"{country.name_en} · {country.capital} · {country.subregion}")
+        detail += stat_strip([(count, "关联事件", f"../events.html?country={country.code}"), (len(stats), "年度指标记录", f"../countries/{country.code}.html#indicators"), (len({item.year for item in stats}), "指标年份", f"../countries/{country.code}.html#indicators")], 'country-stat-strip')
+        detail += f'<section id="indicators" class="country-context"><div class="section-heading"><div><span>SOCIAL CONTEXT</span><h2>青年与社会经济背景</h2></div></div><div class="source-grid">{indicator_cards or "<p>暂无指标记录。</p>"}</div></section>'
+        write_page(f"countries/{country.code}.html", f"{country.name_zh}国家档案", detail, "../")
+    content = page_header("EUROPEAN COUNTRY FILES / 欧洲逐国档案", "欧洲 51 国，逐国建立研究档案", "覆盖欧盟与非欧盟国家、跨洲国家、微型国家及科索沃。")
+    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>国家检索</span><input id="country-search" placeholder="中文、英文名称或国家代码"></label></form><div class="result-toolbar"><p>国家档案 <strong>51</strong> 个</p></div><div class="table-scroll country-table"><table class="data-table"><thead><tr><th>国家</th><th>地区 / 首都</th><th>青年失业率</th><th>研究覆盖</th></tr></thead><tbody id="country-list">{"".join(rows)}</tbody></table></div><script src="assets/countries.js" defer></script>'
+    write_page("countries.html", "欧洲逐国档案", content)
+
+
+def build_collection(data: dict) -> None:
+    theme_html = []
+    for theme, label in THEME_NAMES.items():
+        rows = [row for row in data["coverage_rows"] if row[0] == theme]
+        links = sum(row[2] for row in rows)
+        empty = sum(row[1] == "no_result" for row in rows)
+        theme_html.append(f'<a href="events.html?issue={e(label)}"><strong>{label}</strong><span>{links:,} 条资料关联</span><div>{len(rows):,} 项任务 · {empty:,} 项无匹配</div></a>')
+    content = page_header("COLLECTION STATUS / 运行状态", "采集运行情况", "覆盖欧洲51国，集中展示数据规模、原始文件和采集进度。")
+    content += stat_strip([(len(data["media"]), "DOC 新闻文章", "media.html"), (len(data["events"]) + len(data["media"]), "公开资料总数", "events.html"), ("49 / 51", "有匹配资料的欧洲国家", "countries.html"), (f"{len(data['coverage_rows']):,}", "已完成国别议题任务", "collection.html")], "collection-stats")
+    content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_count"]:,}</strong><span>已完成批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="media.html">查看494条DOC新闻 →</a></section>'
+    write_page("collection.html", "采集运行", content)
+
+
+def build_media(data: dict) -> None:
+    articles = []
+    for article in data["media"]:
+        contexts = "".join(f"<span>{e(context.country_code)} · {e(THEME_NAMES.get(context.theme, context.theme))}</span>" for context in article.contexts)
+        articles.append(f'<article data-search="{e(article.title_zh)} {e(article.title)} {e(article.domain)}"><div class="article-meta"><span>{article.seen_at:%Y.%m.%d}</span><span>{e(article.domain)}</span></div><a href="{e(article.url)}" target="_blank" rel="noreferrer" class="article-title">{e(article.title_zh)}</a><div class="article-contexts">{contexts}</div><p class="chinese-summary">{e(article.summary_zh)}</p><p class="analysis-text"><strong>自动研判：</strong>{e(article.analysis_text)}</p></article>')
+    content = page_header("DOC MEDIA / 新闻资料", "DOC 新闻资料库", "494条新闻均提供中文标题、中文概要、自动研判和原文入口。")
+    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>新闻检索</span><input id="media-search" placeholder="输入中文标题或媒体域名"></label></form><div class="result-toolbar"><p>新闻资料 <strong>{len(articles)}</strong> 条</p></div><div id="media-list" class="article-list">{"".join(articles)}</div><script src="assets/media.js" defer></script>'
+    write_page("media.html", "DOC 新闻资料库", content)
+
+
+def build_organizations(data: dict) -> None:
+    cards = "".join(f'<article class="organization-card"><div class="org-top"><span>{e(item.country_code)}</span><span>{e(item.founded_year or "年份未收录")}</span></div><h2>{e(item.name_zh)}</h2><h3>{e(item.name)}</h3><p>{e(item.description)}</p><div class="org-bottom"><span>{e(item.ideology or "")}</span><a href="{e(item.source.url)}" target="_blank" rel="noreferrer">查看来源 →</a></div></article>' for item in data["organizations"])
+    write_page("organizations.html", "组织网络", page_header("ORGANIZATIONS / 组织网络", "青年组织与行动者", "汇集青年组织、学生网络与跨国行动者公开信息。") + f'<div class="organization-grid">{cards}</div>')
+
+
+def build_network(data: dict) -> None:
+    cards = "".join(f'<article class="transmission-card"><div class="transmission-index">{index:02d}<span class="evidence-badge">{e(item.evidence_grade or "联动")}</span></div><div class="transmission-path"><strong>{e(item.source_label)}</strong><div class="path-arrow"><span>{e(item.channel)}</span><i>↔</i></div><strong>{e(item.target_label)}</strong></div><div class="transmission-body"><div><h3>关系说明</h3><p>{e(item.content_summary)}</p></div><div><h3>材料依据</h3><p>{e(item.evidence_summary)}</p></div></div><a class="source-link" href="{e(item.source.url)}" target="_blank" rel="noreferrer"><strong>{e(item.source.title)}</strong><span>查看原始来源 →</span></a></article>' for index, item in enumerate(data["transmissions"], 1))
+    write_page("network.html", "传导分析", page_header("TRANSMISSION / 传导分析", "跨国传导与组织联动", "分别呈现共同行动、组织联系与方向性传导证据。") + f'<div class="transmission-list">{cards}</div>')
+
+
+def build_methods(data: dict) -> None:
+    sources = "".join(f'<a class="source-link" href="{e(source.url)}" target="_blank" rel="noreferrer"><span>{e(source.source_type)}</span><strong>{e(source.title)}</strong><small>{e(source.publisher)}</small></a>' for source in data["sources"])
+    content = page_header("METHODOLOGY & PROVENANCE / 方法与溯源", "数据如何进入数据库", "公开概念口径、青年身份、传导证据和来源版本。")
+    content += '<section class="method-intro"><div><span>核心年龄</span><strong>15—29</strong><p>国际指标保留来源原始年龄口径。</p></div><div><span>空间层级</span><strong>国家 / 城市 / 校园</strong><p>国家关联与具体发生地点分开保存。</p></div><div><span>数据管理</span><strong>统一检索</strong><p>事件记录统一展示，来源和状态随数据保存。</p></div></section><section class="method-section"><div class="method-title"><span>01</span><div><h2>青年身份判定</h2><p>Y1青年主导，Y2青年为主要参与者，Y3青年参与比例不明，Y4青年议题相关。</p></div></div></section><section class="method-section"><div class="method-title"><span>02</span><div><h2>传导证据分级</h2><p>E1时序线索，E2间接支持，E3直接行为证据，E4多方材料确认。</p></div></div></section>'
+    content += f'<section class="method-section"><div class="method-title"><span>03</span><div><h2>来源目录与版本</h2><p>当前共 {len(data["sources"])} 个来源。</p></div></div><div class="source-grid">{sources}</div></section><section class="download-section"><div><span>OPEN RESEARCH DATA</span><h2>获取事件数据</h2><p>包含日期、国家、中文标题、中文概要、议题、来源链接和状态字段。</p></div><a class="button button-primary" href="data/event-archive.csv" download>下载 event-archive.csv ↓</a></section>'
+    write_page("methods.html", "数据说明", content)
+
+
+async def main() -> None:
+    data = await load_data()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    write_data(data)
+    build_home(data)
+    build_focus(data)
+    build_events(data)
+    build_countries(data)
+    build_collection(data)
+    build_media(data)
+    build_organizations(data)
+    build_network(data)
+    build_methods(data)
+    (OUTPUT_DIR / ".nojekyll").write_text("", encoding="utf-8")
+    css_source = BASE_DIR.parent / "frontend" / "src" / "static" / "site.css"
+    assets = OUTPUT_DIR / "assets"
+    assets.mkdir(exist_ok=True)
+    shutil.copyfile(css_source, assets / "site.css")
+    shutil.copyfile(BASE_DIR.parent / "frontend" / "public" / "center-mark-line.png", assets / "center-mark-line.png")
+    for script in ("events.js", "countries.js", "media.js"):
+        shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / script, assets / script)
+    print(json.dumps({"output": str(OUTPUT_DIR), "events": len(data["events"]), "media": len(data["media"]), "focus": data["risk"]["total"]}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

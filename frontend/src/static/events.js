@@ -1,0 +1,99 @@
+const eventForm = document.querySelector("#event-filters");
+const eventList = document.querySelector("#event-list");
+const eventTotal = document.querySelector("#event-total");
+const eventPage = document.querySelector("#event-page");
+const eventPagination = document.querySelector("#event-pagination");
+const eventExport = document.querySelector("#event-export");
+let eventRecords = [];
+let filteredEvents = [];
+let currentEventPage = 1;
+const eventPageSize = 20;
+
+function escapeEventHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
+}
+
+function safeEventUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? escapeEventHtml(url.href) : "#";
+  } catch { return "#"; }
+}
+
+function eventFilters() {
+  return Object.fromEntries(new FormData(eventForm).entries());
+}
+
+function filterEventRecords() {
+  const filters = eventFilters();
+  const q = filters.q.trim().toLocaleLowerCase();
+  filteredEvents = eventRecords.filter((event) => {
+    const text = `${event.title} ${event.summary} ${event.source} ${event.country_name}`.toLocaleLowerCase();
+    return (!q || text.includes(q)) && (!filters.country || event.countries.includes(filters.country)) && (!filters.issue || event.issues.includes(filters.issue)) && (!filters.year || event.date.startsWith(filters.year));
+  });
+  currentEventPage = 1;
+  const search = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+  history.replaceState(null, "", `${location.pathname}${search.size ? `?${search}` : ""}`);
+  renderEvents();
+}
+
+function csvEventCell(value) {
+  let text = String(value ?? "");
+  if (/^[\t\r\n]/.test(text) || /^\s*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function exportFilteredEvents() {
+  const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url", "review_status"];
+  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source, event.status]);
+  const content = "\ufeff" + [header, ...rows].map((row) => row.map(csvEventCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([content], {type:"text/csv;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "event-archive.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderEvents() {
+  const pages = Math.max(Math.ceil(filteredEvents.length / eventPageSize), 1);
+  currentEventPage = Math.min(currentEventPage, pages);
+  const start = (currentEventPage - 1) * eventPageSize;
+  const items = filteredEvents.slice(start, start + eventPageSize);
+  eventTotal.textContent = filteredEvents.length.toLocaleString("zh-CN");
+  eventPage.textContent = `第 ${currentEventPage} / ${pages} 页`;
+  eventList.innerHTML = items.length ? items.map((event) => {
+    const source = safeEventUrl(event.source);
+    return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><strong>公开资料</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
+  }).join("") : '<div class="empty-state"><h2>当前条件下没有记录</h2></div>';
+  eventPagination.innerHTML = `${currentEventPage > 1 ? '<button class="button button-light" data-page="previous">← 上一页</button>' : ""}<span>${currentEventPage} / ${pages}</span>${currentEventPage < pages ? '<button class="button button-light" data-page="next">下一页 →</button>' : ""}`;
+}
+
+eventForm.addEventListener("submit", (event) => { event.preventDefault(); filterEventRecords(); });
+eventPagination.addEventListener("click", (event) => {
+  const direction = event.target.closest("button")?.dataset.page;
+  if (!direction) return;
+  currentEventPage += direction === "next" ? 1 : -1;
+  renderEvents();
+  window.scrollTo({top:0,behavior:"smooth"});
+});
+eventExport.addEventListener("click", (event) => { event.preventDefault(); exportFilteredEvents(); });
+
+const initialEventParams = new URLSearchParams(location.search);
+for (const [key, value] of initialEventParams) {
+  const field = eventForm.elements.namedItem(key);
+  if (field) field.value = value;
+}
+
+fetch("data/events.json.gz").then((response) => {
+  if (!response.ok) throw new Error("event data unavailable");
+  if ("DecompressionStream" in window) {
+    return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
+  }
+  return fetch("data/events.json").then((fallback) => fallback.json());
+}).then((records) => {
+  eventRecords = records;
+  filterEventRecords();
+}).catch(() => {
+  eventList.innerHTML = '<div class="empty-state"><h2>事件数据读取失败</h2><p>请刷新页面重试。</p></div>';
+});
