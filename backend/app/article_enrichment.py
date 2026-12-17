@@ -209,7 +209,18 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             extracted = extract_article(text_content)
             record.title_original = extracted["title"] or None
             record.content_text = extracted["text"] or None
-            if len(extracted["text"]) < 200:
+            duplicate = None
+            if len(extracted["text"]) >= 200:
+                duplicate = await session.scalar(select(ArticleContent).where(
+                    ArticleContent.candidate_id != candidate.id,
+                    ArticleContent.content_status == "ready",
+                    ArticleContent.title_original == record.title_original,
+                    ArticleContent.content_text == record.content_text,
+                    ArticleContent.generated_json.is_not(None),
+                ).limit(1))
+            if duplicate:
+                await apply_generated(session, candidate, record, duplicate.generated_json)
+            elif len(extracted["text"]) < 200:
                 record.content_status = "insufficient_content"
                 record.error = "可提取正文不足200字"
                 candidate.analysis_text = "原文已保存，但可提取正文不足，暂未生成中文简述。"
@@ -222,6 +233,8 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             record.fetched_at = utc_now()
             await session.commit()
             result = {"id": candidate_id, "status": record.content_status, "title": candidate.title_zh}
+            if duplicate:
+                result["reused"] = True
             if defer_generation and record.content_status == "fetched":
                 result.update({"title": extracted["title"] or candidate.url, "text": extracted["text"]})
             return result
