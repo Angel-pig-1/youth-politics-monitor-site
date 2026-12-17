@@ -1,6 +1,18 @@
 name: update-public-data
 
 on:
+  workflow_call:
+    inputs:
+      start_date:
+        required: false
+        type: string
+      end_date:
+        required: false
+        type: string
+      history:
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       start_date:
@@ -11,6 +23,11 @@ on:
         description: '结束日期（YYYY-MM-DD），留空则为昨天'
         required: false
         type: string
+      history:
+        description: '从最早未采集日期开始历史补采'
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: "17 18 * * *"
 
@@ -50,15 +67,16 @@ jobs:
         env:
           REQUESTED_START: ${{ inputs.start_date }}
           REQUESTED_END: ${{ inputs.end_date }}
+          HISTORY: ${{ inputs.history }}
         run: |
           TARGET_DATE=${REQUESTED_END:-$(date -u -d yesterday +%F)}
-          if [ -n "$REQUESTED_START" ]; then
+          if [ "$HISTORY" != "true" ] && [ -n "$REQUESTED_START" ]; then
             START_DATE="$REQUESTED_START"
           else
-            START_DATE=$(TARGET_DATE="$TARGET_DATE" ../.venv/bin/python - <<'PY'
+            WINDOW=$(TARGET_DATE="$TARGET_DATE" HISTORY="$HISTORY" ../.venv/bin/python - <<'PY'
           import asyncio
           import os
-          from datetime import datetime, timedelta, timezone
+          from datetime import date, datetime, timedelta
           from sqlalchemy import func, select
           from app.database import SessionLocal
           from app.models import BulkFile
@@ -66,14 +84,24 @@ jobs:
           async def main():
               target = datetime.strptime(os.environ['TARGET_DATE'], '%Y-%m-%d').date()
               async with SessionLocal() as session:
-                  latest = await session.scalar(select(func.max(BulkFile.batch_time)).where(BulkFile.status == 'complete'))
-              start = latest.date() + timedelta(days=1) if latest else target
-              start = max(start, target - timedelta(days=6))
-              print(start.isoformat() if start <= target else '')
+                  if os.environ.get('HISTORY') == 'true':
+                      batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.status.in_(['complete', 'unavailable'])))).all()
+                      existing = {batch.date() for batch in batches}
+                      start = date(2015, 2, 19)
+                      while start in existing:
+                          start += timedelta(days=1)
+                      target = min(start + timedelta(days=30), target)
+                  else:
+                      latest = await session.scalar(select(func.max(BulkFile.batch_time)).where(BulkFile.status == 'complete'))
+                      start = latest.date() + timedelta(days=1) if latest else target
+                      start = max(start, target - timedelta(days=6))
+              print(f"{start if start <= target else ''}|{target}")
 
           asyncio.run(main())
           PY
           )
+            START_DATE="${WINDOW%|*}"
+            TARGET_DATE="${WINDOW#*|}"
           fi
           if [ -n "$START_DATE" ]; then
             ../.venv/bin/python - "$START_DATE" "$TARGET_DATE" <<'PY'

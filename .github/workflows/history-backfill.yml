@@ -1,0 +1,16 @@
+name: backfill-history
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 10 * * *"
+    - cron: "23 22 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    uses: ./.github/workflows/update-data.yml
+    with:
+      history: true
