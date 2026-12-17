@@ -67,7 +67,6 @@ jobs:
           fi
       - name: Collect recent data and generate Chinese content
         working-directory: backend
-        continue-on-error: true
         env:
           REQUESTED_START: ${{ inputs.start_date }}
           REQUESTED_END: ${{ inputs.end_date }}
