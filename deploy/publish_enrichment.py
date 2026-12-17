@@ -1,0 +1,46 @@
+import base64
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "Angel-pig-1/youth-politics-monitor-site"
+DATA_PATH = "docs/data/enrichment.json"
+PUBLIC = ROOT / "deploy" / "pages-repo"
+
+
+def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
+
+
+def main() -> None:
+    run([str(ROOT / ".venv" / "bin" / "python"), "-m", "app.static_site"], cwd=ROOT / "backend")
+    local_path = ROOT / DATA_PATH
+    local = json.loads(local_path.read_text(encoding="utf-8"))
+    current = json.loads(run(["gh", "api", f"repos/{REPO}/contents/{DATA_PATH}"]).stdout)
+    remote = json.loads(base64.b64decode(current["content"]))
+    merged = {**remote, **local}
+    for generated in merged.values():
+        assert all(isinstance(generated.get(key), str) and generated[key].strip() for key in ("title_zh", "summary_zh", "analysis"))
+    local_path.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    if merged != remote:
+        payload = {
+            "message": f"Publish {len(merged)} original Chinese summaries",
+            "content": base64.b64encode(local_path.read_bytes()).decode(),
+            "sha": current["sha"],
+            "branch": "main",
+        }
+        result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{DATA_PATH}", "--input", "-"], input=json.dumps(payload))
+        commit = json.loads(result.stdout)["commit"]["sha"]
+    else:
+        commit = current["sha"]
+    run(["git", "fetch", "origin", "main"], cwd=PUBLIC)
+    run(["git", "merge", "--ff-only", "origin/main"], cwd=PUBLIC)
+    shutil.copyfile(local_path, PUBLIC / DATA_PATH)
+    print(json.dumps({"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
