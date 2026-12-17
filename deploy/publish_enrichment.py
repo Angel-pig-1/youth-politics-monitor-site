@@ -1,6 +1,6 @@
 import base64
 import json
-import shutil
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -9,7 +9,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "Angel-pig-1/youth-politics-monitor-site"
 DATA_PATH = "docs/data/enrichment.json"
-PUBLIC = ROOT / "deploy" / "pages-repo"
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -54,7 +53,6 @@ def main() -> None:
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
-    shutil.copyfile(local_path, PUBLIC / DATA_PATH)
     print(json.dumps({"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}, ensure_ascii=False))
 
 
