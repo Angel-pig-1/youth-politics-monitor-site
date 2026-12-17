@@ -37,6 +37,7 @@ async def create_event_candidates(session: AsyncSession) -> int:
             "issues": [THEME_LABELS[theme] for theme in candidate.research_themes] if candidate.research_themes else [issue_label(candidate.themes, original)],
             "youth_grade": "Y0",
             "youth_evidence": "网址与元数据含青年及行动信号。",
+            "analysis_text": candidate.analysis_text,
             "relevance_level": candidate.relevance_level or "中",
             "original_text": original,
             "source_url": candidate.url or "https://gdeltproject.org/",
