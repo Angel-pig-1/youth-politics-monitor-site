@@ -133,6 +133,10 @@ jobs:
           events = json.loads(gzip.decompress((root / 'data/events.json.gz').read_bytes()))
           assert len(events) >= 17061
           assert len(list((root / 'countries').glob('*.html'))) == 51
+          calendar = json.loads((root / 'data/calendar-manifest.json').read_text())
+          assert calendar['years'][0]['year'] == 2010
+          assert (root / 'data/calendar/2010.json.gz').exists()
+          assert (root / 'calendar.html').exists()
           with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
               assert sum(1 for _ in csv.DictReader(file)) == len(events)
           assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
