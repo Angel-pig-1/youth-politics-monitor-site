@@ -136,6 +136,7 @@ jobs:
       - name: Generate Chinese content and static website
         working-directory: backend
         run: |
+          ../.venv/bin/alembic upgrade head
           ../.venv/bin/python -m app.content_analysis
           ../.venv/bin/python -m app.event_candidates
           ../.venv/bin/python -m app.static_site
@@ -172,7 +173,7 @@ jobs:
               if [ -f .git/MERGE_HEAD ]; then
                 git merge --abort
                 git reset --hard origin/main
-                (cd backend && ../.venv/bin/python -m app.static_site)
+                (cd backend && ../.venv/bin/alembic upgrade head && ../.venv/bin/python -m app.static_site)
                 git add docs
                 if ! git diff --cached --quiet; then
                   git commit -m "Regenerate public data $(date -u +%F)"
