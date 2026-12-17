@@ -407,6 +407,7 @@ async def list_event_candidates(
     country: str | None = Query(default=None, pattern="^[A-Za-z]{2}$"),
     issue: str | None = Query(default=None, max_length=100),
     year: int | None = Query(default=None, ge=1900, le=2100),
+    day: date | None = Query(default=None, alias="date"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
@@ -434,6 +435,9 @@ async def list_event_candidates(
         condition = EventCandidate.event_date >= date(year, 1, 1)
         statement = statement.where(condition, EventCandidate.event_date <= date(year, 12, 31))
         count_statement = count_statement.where(condition, EventCandidate.event_date <= date(year, 12, 31))
+    if day:
+        statement = statement.where(EventCandidate.event_date == day)
+        count_statement = count_statement.where(EventCandidate.event_date == day)
     total = await session.scalar(count_statement) or 0
     rows = (await session.scalars(
         statement.order_by(EventCandidate.event_date.desc(), EventCandidate.id)
@@ -782,6 +786,7 @@ async def export_event_archive(
     country: str | None = Query(default=None, pattern="^[A-Za-z]{2}$"),
     issue: str | None = Query(default=None, max_length=100),
     year: int | None = Query(default=None, ge=1900, le=2100),
+    day: date | None = Query(default=None, alias="date"),
     session: AsyncSession = Depends(get_session),
 ):
     statement = select(EventCandidate)
@@ -798,6 +803,8 @@ async def export_event_archive(
         statement = statement.where(EventCandidate.issues.contains(issue))
     if year:
         statement = statement.where(EventCandidate.event_date >= date(year, 1, 1), EventCandidate.event_date <= date(year, 12, 31))
+    if day:
+        statement = statement.where(EventCandidate.event_date == day)
     rows = (await session.scalars(statement.order_by(EventCandidate.event_date, EventCandidate.id))).all()
     output = io.StringIO()
     writer = csv.writer(output)
