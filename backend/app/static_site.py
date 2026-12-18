@@ -73,6 +73,15 @@ def apply_enrichment(events: list[dict], enrichment: dict) -> None:
             })
 
 
+def apply_media_enrichment(media: list, enrichment: dict) -> None:
+    for article in media:
+        generated = enrichment.get(article.id)
+        if generated:
+            article.title_zh = generated["title_zh"]
+            article.summary_zh = generated["summary_zh"]
+            article.analysis_text = generated["analysis"]
+
+
 async def load_data() -> dict:
     async with SessionLocal() as session:
         event_rows = (await session.execute(
@@ -99,6 +108,10 @@ async def load_data() -> dict:
             select(CountryStatistic).where(CountryStatistic.is_current.is_(True)).options(selectinload(CountryStatistic.source)).order_by(CountryStatistic.indicator_code, CountryStatistic.year)
         )).all()
         media = (await session.scalars(select(MediaArticle).options(selectinload(MediaArticle.contexts)).order_by(MediaArticle.seen_at.desc()))).all()
+        media_enrichment_path = OUTPUT_DIR / "data" / "media-enrichment.json"
+        if media_enrichment_path.exists():
+            media_enrichment = json.loads(media_enrichment_path.read_text(encoding="utf-8"))
+            apply_media_enrichment(media, media_enrichment)
         organizations = (await session.scalars(select(Organization).options(selectinload(Organization.source)).order_by(Organization.name))).all()
         movements = (await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all()
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
