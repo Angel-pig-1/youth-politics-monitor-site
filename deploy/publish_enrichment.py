@@ -1,6 +1,7 @@
 import base64
 import json
 import json
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -27,7 +28,14 @@ def run_with_retries(command: list[str], **kwargs) -> subprocess.CompletedProces
 
 
 def main() -> None:
-    run([str(ROOT / ".venv" / "bin" / "python"), "-m", "app.static_site"], cwd=ROOT / "backend")
+    with sqlite3.connect(ROOT / "backend" / "data" / "youth_politics.db") as connection:
+        rows = connection.execute("""
+            SELECT e.id, a.generated_json FROM event_candidates e
+            JOIN bulk_candidates b ON b.id = e.bulk_candidate_id
+            JOIN article_contents a ON a.candidate_id = b.id
+            WHERE a.generated_json IS NOT NULL
+        """).fetchall()
+    local = {event_id: json.loads(generated) for event_id, generated in rows}
     local_path = ROOT / DATA_PATH
     local = json.loads(local_path.read_text(encoding="utf-8"))
     for attempt in range(3):
