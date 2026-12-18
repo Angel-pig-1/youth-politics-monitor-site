@@ -74,12 +74,15 @@ async def main() -> None:
     parser.add_argument("--batch-size", type=int, default=5, choices=range(1, 9))
     parser.add_argument("--concurrency", type=int, default=4, choices=range(1, 5))
     parser.add_argument("--retry-all", action="store_true")
+    parser.add_argument("--retry-unavailable", action="store_true")
     args = parser.parse_args()
     async with SessionLocal() as session:
         statement = select(MediaArticle.id).order_by(MediaArticle.seen_at.desc(), MediaArticle.id)
         if args.country:
             statement = statement.join(MediaArticleContext, MediaArticleContext.article_id == MediaArticle.id).where(MediaArticleContext.country_code == args.country.upper())
-        if not args.retry_all:
+        if args.retry_unavailable and not args.retry_all:
+            statement = statement.where(MediaArticle.summary_zh.like("%原文：%"))
+        elif not args.retry_all:
             statement = statement.where(
                 MediaArticle.summary_zh.like("%原文：%"),
                 (MediaArticle.relevance_level.is_(None)) | (MediaArticle.relevance_level != "source_unavailable"),
