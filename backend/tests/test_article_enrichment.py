@@ -90,3 +90,22 @@ async def test_identical_article_reuses_generated_content(client):
                 await session.commit()
 
     await run_test()
+
+
+@pytest.mark.asyncio
+async def test_request_generation_uses_structured_schema():
+    import json
+    import httpx
+    from app.article_enrichment import request_generation
+
+    captured = {}
+
+    def handler(request):
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"response": "[]"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test") as client:
+        result = await request_generation(client, "test-model", "prompt", 100, schema={"type": "array"})
+    assert result == "[]"
+    assert captured["format"] == {"type": "array"}
+    assert captured["options"]["temperature"] == 0.1

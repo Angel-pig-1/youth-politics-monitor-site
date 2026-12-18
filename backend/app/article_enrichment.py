@@ -110,13 +110,16 @@ def parse_generated_batch(value: str, expected_ids: set[str]) -> dict[str, dict]
     return generated
 
 
-async def request_generation(ollama: httpx.AsyncClient, model: str, prompt: str, num_predict: int) -> str:
-    response = await ollama.post("/api/generate", json={
+async def request_generation(ollama: httpx.AsyncClient, model: str, prompt: str, num_predict: int, schema: dict | None = None) -> str:
+    payload = {
         "model": model,
         "prompt": prompt,
         "stream": False,
         "options": {"temperature": 0.1, "num_predict": num_predict, "num_ctx": 16384},
-    })
+    }
+    if schema is not None:
+        payload["format"] = schema
+    response = await ollama.post("/api/generate", json=payload)
     if response.is_error:
         raise ValueError(f"模型请求失败 {response.status_code}: {response.text[:500]}")
     return response.json()["response"]
@@ -144,7 +147,16 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
 """
     for article in articles:
         prompt += f"\nID：{article['id']}\n原始标题：{article['title']}\n原始正文：{article['text'][:3200]}\n"
-    value = await request_generation(client, model, prompt, max(1200, len(articles) * 400))
+    schema = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {key: {"type": "string"} for key in ("id", "title_zh", "summary_zh", "analysis")},
+            "required": ["id", "title_zh", "summary_zh", "analysis"],
+            "additionalProperties": False,
+        },
+    }
+    value = await request_generation(client, model, prompt, max(1200, len(articles) * 400), schema=schema)
     return parse_generated_batch(value, {article["id"] for article in articles})
 
 
