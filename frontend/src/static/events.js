@@ -44,8 +44,8 @@ function csvEventCell(value) {
 }
 
 function exportFilteredEvents() {
-  const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url", "review_status"];
-  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source, event.status]);
+  const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url"];
+  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]);
   const content = "\ufeff" + [header, ...rows].map((row) => row.map(csvEventCell).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([content], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
