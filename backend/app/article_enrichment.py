@@ -70,9 +70,9 @@ def extract_article(content: str) -> dict:
 
 
 async def fetch_url(client: httpx.AsyncClient, url: str) -> dict:
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            async with asyncio.timeout(60):
+            async with asyncio.timeout(30):
                 async with client.stream("GET", url) as response:
                     response.raise_for_status()
                     chunks = bytearray()
@@ -88,7 +88,7 @@ async def fetch_url(client: httpx.AsyncClient, url: str) -> dict:
                     }
         except (httpx.TransportError, httpx.HTTPStatusError, TimeoutError) as error:
             retryable = not isinstance(error, httpx.HTTPStatusError) or error.response.status_code == 429 or error.response.status_code >= 500
-            if not retryable or attempt == 2:
+            if not retryable or attempt == 1:
                 raise
             await asyncio.sleep(2 ** attempt)
     raise RuntimeError("原文请求未完成")
