@@ -44,8 +44,8 @@ function csvEventCell(value) {
 }
 
 function exportFilteredEvents() {
-  const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url", "review_status"];
-  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source, event.status]);
+  const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url"];
+  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]);
   const content = "\ufeff" + [header, ...rows].map((row) => row.map(csvEventCell).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([content], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
@@ -85,13 +85,17 @@ for (const [key, value] of initialEventParams) {
   if (field) field.value = value;
 }
 
-fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
-  if (!response.ok) throw new Error("event data unavailable");
-  if ("DecompressionStream" in window) {
+function loadEventRecords() {
+  return fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
+    if (!response.ok || !("DecompressionStream" in window)) throw new Error("gzip unavailable");
     return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
-  }
-  return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
-}).then((records) => {
+  }).catch(() => fetch("data/events.json", {cache:"no-cache"}).then((response) => {
+    if (!response.ok) throw new Error("event data unavailable");
+    return response.json();
+  }));
+}
+
+loadEventRecords().then((records) => {
   return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
     eventRecords = records.map((event) => {
       const original = overrides[event.id];
