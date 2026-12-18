@@ -230,7 +230,9 @@ class GdeltCollector:
                 run_id=run.id,
             ))
         for url in prepared:
-            analyze_media_article(existing_articles[url], [run.country_code], [run.theme])
+            article = existing_articles[url]
+            if article.analyzed_at is None:
+                analyze_media_article(article, [run.country_code], [run.theme])
         run.records_returned = len(articles)
         run.new_articles = new_count
         run.finished_at = now
