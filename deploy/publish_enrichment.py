@@ -1,6 +1,5 @@
 import base64
 import json
-import json
 import sqlite3
 import subprocess
 import time
@@ -37,7 +36,6 @@ def main() -> None:
         """).fetchall()
     local = {event_id: json.loads(generated) for event_id, generated in rows}
     local_path = ROOT / DATA_PATH
-    local = json.loads(local_path.read_text(encoding="utf-8"))
     for attempt in range(3):
         current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{DATA_PATH}"]).stdout)
         remote = json.loads(base64.b64decode(current["content"]))
