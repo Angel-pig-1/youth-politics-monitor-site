@@ -137,7 +137,7 @@ jobs:
       - name: Generate Chinese content and static website
         working-directory: backend
         run: |
-          cp docs/media.html /tmp/media-before.html
+          cp ../docs/media.html /tmp/media-before.html
           ../.venv/bin/alembic upgrade head
           ../.venv/bin/python -m app.content_analysis
           ../.venv/bin/python -m app.event_candidates
