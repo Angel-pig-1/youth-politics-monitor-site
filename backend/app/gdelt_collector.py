@@ -268,7 +268,11 @@ class GdeltCollector:
             try:
                 await self.collect_window(country, theme, start, end)
                 print(json.dumps({"progress": f"{index}/{len(countries)}", "country": country, "requests": self.request_count}, ensure_ascii=False), flush=True)
-            except (RateLimitExceeded, RequestBudgetExceeded):
+            except RateLimitExceeded as error:
+                await self.session.rollback()
+                failures.append(country)
+                print(json.dumps({"country": country, "error": str(error)}, ensure_ascii=False), flush=True)
+            except RequestBudgetExceeded:
                 await self.session.rollback()
                 raise
             except Exception as error:
