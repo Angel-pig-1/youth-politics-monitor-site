@@ -153,8 +153,22 @@ jobs:
           assert len(list((root / 'countries').glob('*.html'))) == 51
           calendar = json.loads((root / 'data/calendar-manifest.json').read_text())
           assert calendar['years'][0]['year'] == 2010
-          assert (root / 'data/calendar/2010.json.gz').exists()
           assert (root / 'calendar.html').exists()
+          for annual in calendar['years']:
+              year = annual['year']
+              path = root / f'data/calendar/{year}.json.gz'
+              data = json.loads(gzip.decompress(path.read_bytes()))
+              days = data['days']
+              assert data['year'] == year and len(days) == annual['days']
+              assert len(days) == len(set(days)) and all(day.startswith(f'{year}-') for day in days)
+              assert len(data['countries']) == 51
+              assert len({country['code'] for country in data['countries']}) == 51
+              for country in data['countries']:
+                  assert len(country['themes']) == 5
+                  for entries in country['themes'].values():
+                      assert len(entries) == len(days)
+                      assert all(status in calendar['statuses'] and count >= 0 for status, count in entries)
+              assert sum(data['summary'].values()) == 51 * 5 * len(days)
           with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
               assert sum(1 for _ in csv.DictReader(file)) == len(events)
           assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
