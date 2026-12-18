@@ -201,6 +201,9 @@ def build_countries(data: dict) -> None:
 
 
 def build_collection(data: dict) -> None:
+    matched_countries = {code for code, count in data["country_counts"].items() if count > 0}
+    matched_countries.update(context.country_code for article in data["media"] for context in article.contexts)
+    matched_countries.discard("US")
     theme_html = []
     for theme, label in THEME_NAMES.items():
         rows = [row for row in data["coverage_rows"] if row[0] == theme]
@@ -210,7 +213,7 @@ def build_collection(data: dict) -> None:
         missing_text = f" · {missing:,} 项上游缺失" if missing else ""
         theme_html.append(f'<a href="events.html?issue={e(label)}"><strong>{label}</strong><span>{links:,} 条资料关联</span><div>{len(rows):,} 项任务 · {empty:,} 项无匹配{missing_text}</div></a>')
     content = page_header("COLLECTION STATUS / 运行状态", "采集运行情况", "覆盖欧洲51国，集中展示数据规模、原始文件和采集进度。")
-    content += stat_strip([(len(data["media"]), "DOC 新闻文章", "media.html"), (len(data["events"]) + len(data["media"]), "公开资料总数", "events.html"), ("49 / 51", "有匹配资料的欧洲国家", "countries.html"), (f"{len(data['coverage_rows']):,}", "已完成国别议题任务", "collection.html")], "collection-stats")
+    content += stat_strip([(len(data["media"]), "DOC 新闻文章", "media.html"), (len(data["events"]) + len(data["media"]), "公开资料总数", "events.html"), (f"{len(matched_countries)} / 51", "有匹配资料的欧洲国家", "countries.html"), (f"{len(data['coverage_rows']):,}", "已完成国别议题任务", "collection.html")], "collection-stats")
     content += f'<section class="theme-coverage-grid">{"".join(theme_html)}</section><section class="bulk-section"><div class="section-heading"><div><span>GDELT GKG BULK</span><h2>官方批量文件与结构化资料</h2></div></div><div class="bulk-stats"><div><strong>{data["raw_rows"]:,}</strong><span>已解析原始行</span></div><div><strong>{len(data["events"]):,}</strong><span>GKG事件记录</span></div><div><strong>{data["files_complete"]:,} / {data["files_count"]:,}</strong><span>完成/登记批量文件</span></div></div><a class="button button-primary" href="events.html">检索全部事件</a> <a class="text-link" href="calendar.html">查看逐日采集日历 →</a> <a class="text-link" href="media.html">查看DOC新闻 →</a></section>'
     write_page("collection.html", "采集运行", content)
 
@@ -220,7 +223,7 @@ def build_media(data: dict) -> None:
     for article in data["media"]:
         contexts = "".join(f"<span>{e(context.country_code)} · {e(THEME_NAMES.get(context.theme, context.theme))}</span>" for context in article.contexts)
         articles.append(f'<article data-search="{e(article.title_zh)} {e(article.title)} {e(article.domain)}"><div class="article-meta"><span>{article.seen_at:%Y.%m.%d}</span><span>{e(article.domain)}</span></div><a href="{e(article.url)}" target="_blank" rel="noreferrer" class="article-title">{e(article.title_zh)}</a><div class="article-contexts">{contexts}</div><p class="chinese-summary">{e(article.summary_zh)}</p><p class="analysis-text"><strong>自动研判：</strong>{e(article.analysis_text)}</p></article>')
-    content = page_header("DOC MEDIA / 新闻资料", "DOC 新闻资料库", "494条新闻均提供中文标题、中文概要、自动研判和原文入口。")
+    content = page_header("DOC MEDIA / 新闻资料", "DOC 新闻资料库", f"{len(data['media'])}条新闻均提供中文标题、中文概要、自动研判和原文入口。")
     content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>新闻检索</span><input id="media-search" placeholder="输入中文标题或媒体域名"></label></form><div class="result-toolbar"><p>新闻资料 <strong>{len(articles)}</strong> 条</p></div><div id="media-list" class="article-list">{"".join(articles)}</div><script src="assets/media.js" defer></script>'
     write_page("media.html", "DOC 新闻资料库", content)
 
