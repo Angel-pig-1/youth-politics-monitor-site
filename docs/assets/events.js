@@ -85,17 +85,13 @@ for (const [key, value] of initialEventParams) {
   if (field) field.value = value;
 }
 
-function loadEventRecords() {
-  return fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
-    if (!response.ok || !("DecompressionStream" in window)) throw new Error("gzip unavailable");
+fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
+  if (!response.ok) throw new Error("event data unavailable");
+  if ("DecompressionStream" in window) {
     return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
-  }).catch(() => fetch("data/events.json", {cache:"no-cache"}).then((response) => {
-    if (!response.ok) throw new Error("event data unavailable");
-    return response.json();
-  }));
-}
-
-loadEventRecords().then((records) => {
+  }
+  return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
+}).then((records) => {
   return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
     eventRecords = records.map((event) => {
       const original = overrides[event.id];
