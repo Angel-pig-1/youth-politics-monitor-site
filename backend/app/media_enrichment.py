@@ -30,6 +30,14 @@ async def save_media_generated(article_id: str, generated: dict) -> None:
         await session.commit()
 
 
+async def mark_media_unavailable(article_id: str) -> None:
+    async with SessionLocal() as session:
+        article = await session.get(MediaArticle, article_id)
+        if article:
+            article.relevance_level = "source_unavailable"
+            await session.commit()
+
+
 async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
     async with SessionLocal() as session:
         article = await session.get(MediaArticle, article_id)
@@ -45,6 +53,7 @@ async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
         path.write_bytes(gzip.compress(raw, mtime=0))
         extracted = extract_article(raw.decode(fetched["encoding"], errors="replace"))
         if len(extracted["text"]) < 200:
+            await mark_media_unavailable(article_id)
             return {"id": article_id, "status": "insufficient_content", "title": title}
         return {
             "id": article_id,
@@ -53,6 +62,7 @@ async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
             "text": extracted["text"],
         }
     except Exception as error:
+        await mark_media_unavailable(article_id)
         return {"id": article_id, "status": "error", "error": str(error) or type(error).__name__}
 
 
@@ -70,7 +80,10 @@ async def main() -> None:
         if args.country:
             statement = statement.join(MediaArticleContext, MediaArticleContext.article_id == MediaArticle.id).where(MediaArticleContext.country_code == args.country.upper())
         if not args.retry_all:
-            statement = statement.where(MediaArticle.summary_zh.like("%原文：%"))
+            statement = statement.where(
+                MediaArticle.summary_zh.like("%原文：%"),
+                (MediaArticle.relevance_level.is_(None)) | (MediaArticle.relevance_level != "source_unavailable"),
+            )
         ids = list(dict.fromkeys((await session.scalars(statement.limit(args.limit))).all()))
     fetch_semaphore = asyncio.Semaphore(args.concurrency)
     async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60), headers={"User-Agent": "Mozilla/5.0 YouthPoliticsMonitor/1.0"}) as client:
