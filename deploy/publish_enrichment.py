@@ -1,5 +1,7 @@
 import base64
+import gzip
 import json
+import re
 import sqlite3
 import subprocess
 import time
@@ -65,6 +67,29 @@ def publish_document(data_path: str, local: dict, label: str) -> dict:
     return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "changed": changed, "commit": commit}
 
 
+def update_collection_media_total(media_page: str) -> dict:
+    media_count = len(re.findall(r"<article data-search=", media_page))
+    data_path = "docs/collection.html"
+    current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{data_path}"]).stdout)
+    page = base64.b64decode(current["content"]).decode()
+    old_media = int(re.search(r"<strong>([\d,]+)</strong><span>DOC 新闻文章", page).group(1).replace(",", ""))
+    old_total = int(re.search(r"<strong>([\d,]+)</strong><span>公开资料总数", page).group(1).replace(",", ""))
+    total = old_total - old_media + media_count
+    events_raw = subprocess.check_output(["curl", "-fsSL", "--retry", "2", "--max-time", "120", "https://angel-pig-1.github.io/youth-politics-monitor-site/data/events.json.gz"])
+    events = json.loads(gzip.decompress(events_raw))
+    countries = {code for event in events for code in event.get("countries", [])}
+    countries.update(re.findall(r"<span>([A-Z]{2}) ·", media_page))
+    countries.discard("US")
+    page = re.sub(r"<strong>[\d,]+</strong><span>DOC 新闻文章", f"<strong>{media_count}</strong><span>DOC 新闻文章", page)
+    page = re.sub(r"<strong>[\d,]+</strong><span>公开资料总数", f"<strong>{total}</strong><span>公开资料总数", page)
+    page = re.sub(r"<strong>\d+ / 51</strong><span>有匹配资料的欧洲国家", f"<strong>{len(countries)} / 51</strong><span>有匹配资料的欧洲国家", page)
+    if page == base64.b64decode(current["content"]).decode():
+        return {"changed": False, "commit": current["sha"]}
+    payload = {"message": "Synchronize DOC and public record totals", "content": base64.b64encode(page.encode()).decode(), "sha": current["sha"], "branch": "main"}
+    result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{data_path}", "--input", "-"], input=json.dumps(payload))
+    return {"changed": True, "commit": json.loads(result.stdout)["commit"]["sha"], "total": total}
+
+
 def publish_media_page() -> dict:
     command = [
         str(ROOT / ".venv/bin/python"), "-c",
@@ -76,7 +101,7 @@ def publish_media_page() -> dict:
     for attempt in range(3):
         current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{data_path}"]).stdout)
         if base64.b64decode(current["content"]) == content:
-            return {"commit": current["sha"], "changed": False}
+            return {"commit": current["sha"], "changed": False, "collection": update_collection_media_total(content.decode())}
         payload = {
             "message": "Publish original Chinese summaries on DOC media page",
             "content": base64.b64encode(content).decode(),
@@ -85,7 +110,8 @@ def publish_media_page() -> dict:
         }
         try:
             result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{data_path}", "--input", "-"], input=json.dumps(payload))
-            return {"commit": json.loads(result.stdout)["commit"]["sha"], "changed": True}
+            collection = update_collection_media_total(content.decode())
+            return {"commit": json.loads(result.stdout)["commit"]["sha"], "changed": True, "collection": collection}
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if attempt == 2:
                 raise
