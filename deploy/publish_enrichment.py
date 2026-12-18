@@ -12,6 +12,7 @@ DATA_PATH = "docs/data/enrichment.json"
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    kwargs.setdefault("timeout", 180 if command[0] == "gh" else None)
     return subprocess.run(command, check=True, capture_output=True, text=True, **kwargs)
 
 
@@ -19,7 +20,7 @@ def run_with_retries(command: list[str], **kwargs) -> subprocess.CompletedProces
     for attempt in range(3):
         try:
             return run(command, **kwargs)
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
@@ -49,7 +50,7 @@ def main() -> None:
             result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{DATA_PATH}", "--input", "-"], input=json.dumps(payload))
             commit = json.loads(result.stdout)["commit"]["sha"]
             break
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
