@@ -64,6 +64,34 @@ def publish_document(data_path: str, local: dict, label: str) -> dict:
     return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}
 
 
+def publish_media_page() -> dict:
+    command = [
+        str(ROOT / ".venv/bin/python"), "-c",
+        "import asyncio; from app.static_site import build_media, load_data; data = asyncio.run(load_data()); build_media(data)",
+    ]
+    run(command, cwd=ROOT / "backend", timeout=180)
+    data_path = "docs/media.html"
+    content = (ROOT / data_path).read_bytes()
+    for attempt in range(3):
+        current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{data_path}"]).stdout)
+        if base64.b64decode(current["content"]) == content:
+            return {"commit": current["sha"], "changed": False}
+        payload = {
+            "message": "Publish original Chinese summaries on DOC media page",
+            "content": base64.b64encode(content).decode(),
+            "sha": current["sha"],
+            "branch": "main",
+        }
+        try:
+            result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{data_path}", "--input", "-"], input=json.dumps(payload))
+            return {"commit": json.loads(result.stdout)["commit"]["sha"], "changed": True}
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    raise RuntimeError("媒体页面发布未完成")
+
+
 def main() -> None:
     with sqlite3.connect(ROOT / "backend" / "data" / "youth_politics.db") as connection:
         rows = connection.execute("""
@@ -80,7 +108,10 @@ def main() -> None:
     local = {event_id: json.loads(generated) for event_id, generated in rows}
     media = {article_id: {"title_zh": title, "summary_zh": summary, "analysis": analysis} for article_id, title, summary, analysis in media_rows}
     print(json.dumps(publish_document(DATA_PATH, local, ""), ensure_ascii=False))
-    print(json.dumps({"media": publish_document(MEDIA_DATA_PATH, media, "media")}, ensure_ascii=False))
+    media_result = publish_document(MEDIA_DATA_PATH, media, "media")
+    if media_result["added"] > 0:
+        media_result["page"] = publish_media_page()
+    print(json.dumps({"media": media_result}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
