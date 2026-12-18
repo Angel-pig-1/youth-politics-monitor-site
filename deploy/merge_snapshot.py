@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -34,12 +35,15 @@ def merge(snapshot: Path, local: Path, output: Path) -> dict:
         connection.execute("INSERT OR REPLACE INTO media_articles SELECT * FROM local.media_articles")
         connection.execute("INSERT OR REPLACE INTO media_article_contexts SELECT * FROM local.media_article_contexts")
         for table, key in (("bulk_candidates", "id"), ("event_candidates", "bulk_candidate_id")):
+            fields = ["title_zh", "summary_zh", "analysis_text"]
+            if table == "bulk_candidates":
+                fields.append("analyzed_at")
+            assignments = ", ".join(
+                f"{field} = (SELECT {field} FROM local.{table} source WHERE source.{key} = {table}.{key})"
+                for field in fields
+            )
             connection.execute(f"""
-                UPDATE {table} SET
-                    title_zh = (SELECT title_zh FROM local.{table} source WHERE source.{key} = {table}.{key}),
-                    summary_zh = (SELECT summary_zh FROM local.{table} source WHERE source.{key} = {table}.{key}),
-                    analysis_text = (SELECT analysis_text FROM local.{table} source WHERE source.{key} = {table}.{key}),
-                    analyzed_at = (SELECT analyzed_at FROM local.{table} source WHERE source.{key} = {table}.{key})
+                UPDATE {table} SET {assignments}
                 WHERE {key} IN (
                     SELECT candidate_id FROM local.article_contents WHERE generated_json IS NOT NULL
                 )
@@ -68,7 +72,9 @@ def main() -> None:
     if args.apply:
         backup = args.local.with_suffix(".before-merge.db")
         shutil.copyfile(args.local, backup)
-        shutil.copyfile(args.output, args.local)
+        temporary = args.local.with_suffix(".apply.tmp.db")
+        shutil.copyfile(args.output, temporary)
+        os.replace(temporary, args.local)
         result["backup"] = str(backup)
         result["applied"] = True
     print(json.dumps(result, ensure_ascii=False))
