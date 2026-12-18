@@ -143,9 +143,9 @@ def write_data(data: dict) -> None:
         (data_dir / "enrichment.json").write_text(json.dumps(data["enrichment"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     with (data_dir / "event-archive.csv").open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
-        writer.writerow(["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "event_type", "relevance_level", "source_url", "review_status"])
+        writer.writerow(["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "event_type", "source_url"])
         for event in data["events"]:
-            writer.writerow([event["date"], event["country"], event["country_name"], event["title"], event["summary"], "|".join(event["issues"]), "公开资料", "", event["source"], event["status"]])
+            writer.writerow([event["date"], event["country"], event["country_name"], event["title"], event["summary"], "|".join(event["issues"]), "公开资料", event["source"]])
 
 
 def build_home(data: dict) -> None:
