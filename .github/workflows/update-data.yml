@@ -170,8 +170,18 @@ jobs:
                       assert all(status in calendar['statuses'] and count >= 0 for status, count in entries)
               assert sum(data['summary'].values()) == 51 * 5 * len(days)
           with (root / 'data/event-archive.csv').open(encoding='utf-8-sig') as file:
-              assert sum(1 for _ in csv.DictReader(file)) == len(events)
+              reader = csv.DictReader(file)
+              assert 'review_status' not in reader.fieldnames
+              assert sum(1 for _ in reader) == len(events)
           assert all(item['title'] and item['summary'] and item['analysis'] and item['source'] for item in events)
+          media_enrichment_path = root / 'data/media-enrichment.json'
+          if media_enrichment_path.exists():
+              import html
+              media_enrichment = json.loads(media_enrichment_path.read_text())
+              media_page = (root / 'media.html').read_text()
+              for generated in media_enrichment.values():
+                  assert all(generated.get(key) for key in ('title_zh', 'summary_zh', 'analysis'))
+                  assert html.escape(generated['title_zh']) in media_page
           enrichment_path = root / 'data/enrichment.json'
           if enrichment_path.exists():
               enrichment = json.loads(enrichment_path.read_text())
