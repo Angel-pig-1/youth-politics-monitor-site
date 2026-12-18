@@ -96,11 +96,13 @@ function loadEventJson(path) {
 }
 
 function loadEventRecords() {
-  return fetch("data/events-index.json", {cache:"no-cache"}).then((response) => {
-    if (!response.ok) throw new Error("event index unavailable");
+  return fetch("data/events-chunks.json", {cache:"no-cache"}).then((response) => {
+    if (!response.ok) throw new Error("event chunk index unavailable");
     return response.json();
-  }).then((index) => Promise.all(index.years.map((year) => loadEventJson(`data/events/${year}`))).then((chunks) => chunks.flat()))
-    .catch(() => loadEventJson("data/events"));
+  }).then((index) => Promise.all(index.chunks.map((chunk) => loadEventJson(`data/events/chunks/${chunk}`))).then((chunks) => chunks.flat()))
+    .catch(() => fetch("data/events-index.json", {cache:"no-cache"}).then((response) => response.json())
+      .then((index) => Promise.all(index.years.map((year) => loadEventJson(`data/events/${year}`))).then((chunks) => chunks.flat()))
+      .catch(() => loadEventJson("data/events")));
 }
 
 loadEventRecords().then((records) => {
