@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "Angel-pig-1/youth-politics-monitor-site"
 DATA_PATH = "docs/data/enrichment.json"
+MEDIA_DATA_PATH = "docs/data/media-enrichment.json"
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -26,6 +27,43 @@ def run_with_retries(command: list[str], **kwargs) -> subprocess.CompletedProces
             time.sleep(2 ** attempt)
 
 
+def publish_document(data_path: str, local: dict, label: str) -> dict:
+    local_path = ROOT / data_path
+    for attempt in range(3):
+        try:
+            current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{data_path}"]).stdout)
+            remote = json.loads(base64.b64decode(current["content"]))
+        except subprocess.CalledProcessError as error:
+            if "404" not in error.stderr:
+                raise
+            current = None
+            remote = {}
+        merged = {**remote, **local}
+        for generated in merged.values():
+            assert all(isinstance(generated.get(key), str) and generated[key].strip() for key in ("title_zh", "summary_zh", "analysis"))
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_path.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        if merged == remote:
+            commit = current["sha"]
+            break
+        payload = {
+            "message": f"Publish {len(merged)} original Chinese {label + ' ' if label else ''}summaries",
+            "content": base64.b64encode(local_path.read_bytes()).decode(),
+            "branch": "main",
+        }
+        if current:
+            payload["sha"] = current["sha"]
+        try:
+            result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{data_path}", "--input", "-"], input=json.dumps(payload))
+            commit = json.loads(result.stdout)["commit"]["sha"]
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}
+
+
 def main() -> None:
     with sqlite3.connect(ROOT / "backend" / "data" / "youth_politics.db") as connection:
         rows = connection.execute("""
@@ -34,33 +72,15 @@ def main() -> None:
             JOIN article_contents a ON a.candidate_id = b.id
             WHERE a.generated_json IS NOT NULL
         """).fetchall()
+        media_rows = connection.execute("""
+            SELECT id, title_zh, summary_zh, analysis_text FROM media_articles
+            WHERE title_zh IS NOT NULL AND summary_zh IS NOT NULL AND analysis_text IS NOT NULL
+            AND summary_zh NOT LIKE '%原文：%'
+        """).fetchall()
     local = {event_id: json.loads(generated) for event_id, generated in rows}
-    local_path = ROOT / DATA_PATH
-    for attempt in range(3):
-        current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{DATA_PATH}"]).stdout)
-        remote = json.loads(base64.b64decode(current["content"]))
-        merged = {**remote, **local}
-        for generated in merged.values():
-            assert all(isinstance(generated.get(key), str) and generated[key].strip() for key in ("title_zh", "summary_zh", "analysis"))
-        local_path.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        if merged == remote:
-            commit = current["sha"]
-            break
-        payload = {
-            "message": f"Publish {len(merged)} original Chinese summaries",
-            "content": base64.b64encode(local_path.read_bytes()).decode(),
-            "sha": current["sha"],
-            "branch": "main",
-        }
-        try:
-            result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{DATA_PATH}", "--input", "-"], input=json.dumps(payload))
-            commit = json.loads(result.stdout)["commit"]["sha"]
-            break
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if attempt == 2:
-                raise
-            time.sleep(2 ** attempt)
-    print(json.dumps({"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}, ensure_ascii=False))
+    media = {article_id: {"title_zh": title, "summary_zh": summary, "analysis": analysis} for article_id, title, summary, analysis in media_rows}
+    print(json.dumps(publish_document(DATA_PATH, local, ""), ensure_ascii=False))
+    print(json.dumps({"media": publish_document(MEDIA_DATA_PATH, media, "media")}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
