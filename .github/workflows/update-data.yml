@@ -174,6 +174,13 @@ jobs:
           root = Path('docs')
           events = json.loads(gzip.decompress((root / 'data/events.json.gz').read_bytes()))
           assert len(events) >= 17061
+          chunk_index = json.loads((root / 'data/events-chunks.json').read_text())
+          chunk_total = 0
+          for name in chunk_index['chunks']:
+              chunk_path = root / f'data/events/chunks/{name}.json.gz'
+              chunk_total += len(json.loads(gzip.decompress(chunk_path.read_bytes())))
+              assert (root / f'data/events/chunks/{name}.json').exists()
+          assert chunk_total == len(events)
           assert len(list((root / 'countries').glob('*.html'))) == 51
           calendar = json.loads((root / 'data/calendar-manifest.json').read_text())
           assert calendar['years'][0]['year'] == 2010
