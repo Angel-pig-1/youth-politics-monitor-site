@@ -8,7 +8,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import httpx
 
 
 REPO = "Angel-pig-1/youth-politics-monitor-site"
@@ -25,7 +24,7 @@ def expected_size() -> int:
     return int(result.stdout.strip())
 
 
-def download_part(index: int, total_size: int) -> None:
+def download_part(index: int, total_size: int, asset_id: int) -> None:
     chunk = (total_size + 7) // 8
     start = index * chunk
     end = min(start + chunk - 1, total_size - 1)
@@ -36,17 +35,15 @@ def download_part(index: int, total_size: int) -> None:
         if remaining <= 0:
             break
         try:
-            with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30, read=60)) as client:
-                with client.stream(
-                    "GET", f"https://github.com/{REPO}/releases/download/data-snapshot/youth_politics.db.gz",
-                    headers={"Range": f"bytes={start + current}-{end}"},
-                ) as response:
-                    if response.status_code != 206:
-                        raise RuntimeError(f"分段{index}返回{response.status_code}")
-                    with path.open("ab") as output:
-                        for content in response.iter_bytes(1024 * 256):
-                            output.write(content)
-        except (httpx.HTTPError, OSError) as error:
+            with path.open("ab") as output:
+                result = subprocess.run([
+                    "gh", "api", "-H", "Accept: application/octet-stream",
+                    "-H", f"Range: bytes={start + current}-{end}",
+                    f"repos/{REPO}/releases/assets/{asset_id}",
+                ], stdout=output, stderr=subprocess.PIPE)
+            if result.returncode:
+                raise RuntimeError(result.stderr.decode(errors="replace")[:300])
+        except (OSError, RuntimeError) as error:
             print(f"分段{index}续传：{type(error).__name__}", flush=True)
             time.sleep(2)
     print(f"分段{index}完成", flush=True)
@@ -58,8 +55,12 @@ def main() -> None:
     args = parser.parse_args()
     PARTS.mkdir(parents=True, exist_ok=True)
     total_size = expected_size()
+    asset_id = int(subprocess.run([
+        "gh", "api", f"repos/{REPO}/releases/tags/data-snapshot", "--jq",
+        '.assets[] | select(.name=="youth_politics.db.gz") | .id',
+    ], check=True, capture_output=True, text=True).stdout.strip())
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda index: download_part(index, total_size), range(8)))
+        list(pool.map(lambda index: download_part(index, total_size, asset_id), range(8)))
     data = b"".join((PARTS / f"part-{index}").read_bytes() for index in range(8))
     assert len(data) == total_size, (len(data), total_size)
     raw = gzip.decompress(data)
