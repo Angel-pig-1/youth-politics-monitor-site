@@ -98,7 +98,12 @@ def validate_generated(result: dict) -> dict:
     for key in ("title_zh", "summary_zh", "analysis"):
         if not isinstance(result.get(key), str) or not result[key].strip():
             raise ValueError(f"模型缺少{key}")
-    return {key: result[key].strip() for key in ("title_zh", "summary_zh", "analysis")}
+    validated = {key: result[key].strip() for key in ("title_zh", "summary_zh", "analysis")}
+    if "location_zh" in result:
+        if not isinstance(result["location_zh"], str) or not result["location_zh"].strip():
+            raise ValueError("模型缺少location_zh")
+        validated["location_zh"] = result["location_zh"].strip()
+    return validated
 
 
 def parse_generated_json(value: str) -> dict:
@@ -157,6 +162,7 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
 - 对新闻汇编，标题与概要优先概括其中实际发生的青年行动，不采用与青年无关的栏目标题。
 - summary_zh：60—100字，只写实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
 - 人名使用通行中文译名，机构使用中文全称或通行简称。职务须有原文依据，严格区分国家元首、政府首脑和政党负责人。pro-Palestinian等立场表述不得误作国籍或族裔身份。
+- location_zh：依据正文填写实际行动或报道地点，使用中文国家及城市名；无法确定时填写“地点不明”，不得使用检索关联国替代。
 - analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 原始标题：{title}
 原始正文：{text[:12000]}
@@ -166,11 +172,12 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
 
 async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles: list[dict]) -> dict[str, dict]:
     prompt = """你是政治监测资料编辑。逐篇根据原始报道生成准确、具体、可读的中文内容，不得在不同资料间混用事实。
-只输出JSON数组，每篇一项，包含id、title_zh、summary_zh、analysis四个字段，不要输出其他文字。
+只输出JSON数组，每篇一项，包含id、title_zh、summary_zh、location_zh、analysis五个字段，不要输出其他文字。
 - title_zh：准确中文标题，不超过35字。
 - 对新闻汇编，标题与概要优先概括其中实际发生的青年行动，不采用与青年无关的栏目标题。
 - summary_zh：60—100字，只写该篇实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
 - 人名使用通行中文译名，机构使用中文全称或通行简称。职务须有原文依据，严格区分国家元首、政府首脑和政党负责人。pro-Palestinian等立场表述不得误作国籍或族裔身份。
+- location_zh：依据正文填写实际行动或报道地点，使用中文国家及城市名；无法确定时填写“地点不明”，不得使用检索关联国替代。
 - analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 资料如下：
 """
@@ -180,8 +187,8 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
         "type": "array",
         "items": {
             "type": "object",
-            "properties": {key: {"type": "string"} for key in ("id", "title_zh", "summary_zh", "analysis")},
-            "required": ["id", "title_zh", "summary_zh", "analysis"],
+            "properties": {key: {"type": "string"} for key in ("id", "title_zh", "summary_zh", "location_zh", "analysis")},
+            "required": ["id", "title_zh", "summary_zh", "location_zh", "analysis"],
             "additionalProperties": False,
         },
     }
