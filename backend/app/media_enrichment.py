@@ -1,0 +1,121 @@
+import argparse
+import asyncio
+import gzip
+import json
+from collections import Counter
+from pathlib import Path
+
+import httpx
+from sqlalchemy import select
+
+from .article_enrichment import IncompleteBatchError, extract_article, fetch_url, generate_chinese, generate_chinese_batch
+from .config import settings
+from .database import SessionLocal
+from .models import MediaArticle, MediaArticleContext, utc_now
+
+
+def apply_media_generated(article: MediaArticle, generated: dict) -> None:
+    article.title_zh = generated["title_zh"]
+    article.summary_zh = generated["summary_zh"]
+    article.analysis_text = generated["analysis"]
+    article.analyzed_at = utc_now()
+
+
+async def save_media_generated(article_id: str, generated: dict) -> None:
+    async with SessionLocal() as session:
+        article = await session.get(MediaArticle, article_id)
+        if not article:
+            raise ValueError("新闻记录不存在")
+        apply_media_generated(article, generated)
+        await session.commit()
+
+
+async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
+    async with SessionLocal() as session:
+        article = await session.get(MediaArticle, article_id)
+        if not article:
+            return {"id": article_id, "status": "error", "error": "新闻记录不存在"}
+        url = article.url
+        title = article.title
+    try:
+        fetched = await fetch_url(client, url)
+        raw = fetched["raw"]
+        path = Path(settings.raw_data_dir) / "media" / f"{article_id}.html.gz"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(gzip.compress(raw, mtime=0))
+        extracted = extract_article(raw.decode(fetched["encoding"], errors="replace"))
+        if len(extracted["text"]) < 200:
+            return {"id": article_id, "status": "insufficient_content", "title": title}
+        return {
+            "id": article_id,
+            "status": "fetched",
+            "title": extracted["title"] or title,
+            "text": extracted["text"],
+        }
+    except Exception as error:
+        return {"id": article_id, "status": "error", "error": str(error) or type(error).__name__}
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="DOC新闻原文提取与真实中文简述生成")
+    parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--country", help="按新闻关联国家代码处理，例如 AD")
+    parser.add_argument("--model", default="gemma3:12b")
+    parser.add_argument("--batch-size", type=int, default=5, choices=range(1, 9))
+    parser.add_argument("--concurrency", type=int, default=4, choices=range(1, 5))
+    parser.add_argument("--retry-all", action="store_true")
+    args = parser.parse_args()
+    async with SessionLocal() as session:
+        statement = select(MediaArticle.id).order_by(MediaArticle.seen_at.desc(), MediaArticle.id)
+        if args.country:
+            statement = statement.join(MediaArticleContext, MediaArticleContext.article_id == MediaArticle.id).where(MediaArticleContext.country_code == args.country.upper())
+        if not args.retry_all:
+            statement = statement.where(MediaArticle.summary_zh.like("%原文：%"))
+        ids = list(dict.fromkeys((await session.scalars(statement.limit(args.limit))).all()))
+    fetch_semaphore = asyncio.Semaphore(args.concurrency)
+    async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60), headers={"User-Agent": "Mozilla/5.0 YouthPoliticsMonitor/1.0"}) as client:
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(900)) as ollama:
+            async def fetch_one(article_id):
+                async with fetch_semaphore:
+                    result = await fetch_media(article_id, client)
+                    print(json.dumps({key: value for key, value in result.items() if key != "text"}, ensure_ascii=False), flush=True)
+                    return result
+
+            batches = [ids[offset:offset + args.batch_size] for offset in range(0, len(ids), args.batch_size)]
+            results = []
+            for batch in batches:
+                fetched = await asyncio.gather(*(fetch_one(article_id) for article_id in batch))
+                results.extend(fetched)
+                articles = [item for item in fetched if item["status"] == "fetched"]
+                if not articles:
+                    continue
+                try:
+                    async with asyncio.timeout(840):
+                        generated = await generate_chinese_batch(ollama, args.model, articles)
+                    for article in articles:
+                        await save_media_generated(article["id"], generated[article["id"]])
+                        result = {"id": article["id"], "status": "ready", "title": generated[article["id"]]["title_zh"]}
+                        results.append(result)
+                        print(json.dumps(result, ensure_ascii=False), flush=True)
+                except Exception as error:
+                    print(json.dumps({"ids": [item["id"] for item in articles], "status": "batch_error", "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
+                    partial = error.generated if isinstance(error, IncompleteBatchError) else {}
+                    for article in articles:
+                        try:
+                            if article["id"] in partial:
+                                generated = partial[article["id"]]
+                            else:
+                                async with asyncio.timeout(600):
+                                    generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
+                            await save_media_generated(article["id"], generated)
+                            result = {"id": article["id"], "status": "ready", "title": generated["title_zh"]}
+                        except Exception as fallback_error:
+                            result = {"id": article["id"], "status": "error", "error": str(fallback_error) or type(fallback_error).__name__}
+                        results.append(result)
+                        print(json.dumps(result, ensure_ascii=False), flush=True)
+    unique_results = {item["id"]: item for item in results}
+    print(json.dumps({"processed": len(ids), "statuses": dict(Counter(item["status"] for item in unique_results.values()))}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
