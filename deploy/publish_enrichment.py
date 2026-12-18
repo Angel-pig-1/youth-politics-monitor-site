@@ -43,7 +43,8 @@ def publish_document(data_path: str, local: dict, label: str) -> dict:
             assert all(isinstance(generated.get(key), str) and generated[key].strip() for key in ("title_zh", "summary_zh", "analysis"))
         local_path.parent.mkdir(parents=True, exist_ok=True)
         local_path.write_text(json.dumps(merged, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        if merged == remote:
+        changed = merged != remote
+        if not changed:
             commit = current["sha"]
             break
         payload = {
@@ -61,7 +62,7 @@ def publish_document(data_path: str, local: dict, label: str) -> dict:
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
-    return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "commit": commit}
+    return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "changed": changed, "commit": commit}
 
 
 def publish_media_page() -> dict:
@@ -109,7 +110,7 @@ def main() -> None:
     media = {article_id: {"title_zh": title, "summary_zh": summary, "analysis": analysis} for article_id, title, summary, analysis in media_rows}
     print(json.dumps(publish_document(DATA_PATH, local, ""), ensure_ascii=False))
     media_result = publish_document(MEDIA_DATA_PATH, media, "media")
-    if media_result["added"] > 0:
+    if media_result["changed"]:
         media_result["page"] = publish_media_page()
     print(json.dumps({"media": media_result}, ensure_ascii=False))
 
