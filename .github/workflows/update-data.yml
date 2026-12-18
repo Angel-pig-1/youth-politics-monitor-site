@@ -137,10 +137,34 @@ jobs:
       - name: Generate Chinese content and static website
         working-directory: backend
         run: |
+          cp docs/media.html /tmp/media-before.html
           ../.venv/bin/alembic upgrade head
           ../.venv/bin/python -m app.content_analysis
           ../.venv/bin/python -m app.event_candidates
           ../.venv/bin/python -m app.static_site
+          ../.venv/bin/python - <<'PY'
+          import gzip, json, re
+          from pathlib import Path
+          root = Path('../docs')
+          media_path = root / 'media.html'
+          previous = Path('/tmp/media-before.html').read_text()
+          current = media_path.read_text()
+          count = lambda page: len(re.findall(r'<article data-search=', page))
+          if count(previous) > count(current):
+              media_path.write_text(previous)
+          media = media_path.read_text()
+          media_count = count(media)
+          events = json.loads(gzip.decompress((root / 'data/events.json.gz').read_bytes()))
+          countries = {code for event in events for code in event.get('countries', [])}
+          countries.update(re.findall(r'<span>([A-Z]{2}) ·', media))
+          countries.discard('US')
+          collection_path = root / 'collection.html'
+          collection = collection_path.read_text()
+          collection = re.sub(r'<strong>[\d,]+</strong><span>DOC 新闻文章', f'<strong>{media_count}</strong><span>DOC 新闻文章', collection)
+          collection = re.sub(r'<strong>[\d,]+</strong><span>公开资料总数', f'<strong>{len(events) + media_count}</strong><span>公开资料总数', collection)
+          collection = re.sub(r'<strong>\d+ / 51</strong><span>有匹配资料的欧洲国家', f'<strong>{len(countries)} / 51</strong><span>有匹配资料的欧洲国家', collection)
+          collection_path.write_text(collection)
+          PY
       - name: Verify public data
         run: |
           node --check docs/assets/events.js
