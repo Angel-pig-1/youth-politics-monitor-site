@@ -69,6 +69,31 @@ def extract_article(content: str) -> dict:
     return {"title": title, "text": text[:20000], "description": description}
 
 
+async def fetch_url(client: httpx.AsyncClient, url: str) -> dict:
+    for attempt in range(3):
+        try:
+            async with asyncio.timeout(60):
+                async with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    chunks = bytearray()
+                    async for chunk in response.aiter_bytes(1024 * 256):
+                        chunks.extend(chunk)
+                        if len(chunks) > 3_000_000:
+                            break
+                    return {
+                        "raw": bytes(chunks),
+                        "encoding": response.encoding or "utf-8",
+                        "status": response.status_code,
+                        "final_url": str(response.url),
+                    }
+        except (httpx.TransportError, httpx.HTTPStatusError, TimeoutError) as error:
+            retryable = not isinstance(error, httpx.HTTPStatusError) or error.response.status_code == 429 or error.response.status_code >= 500
+            if not retryable or attempt == 2:
+                raise
+            await asyncio.sleep(2 ** attempt)
+    raise RuntimeError("原文请求未完成")
+
+
 def validate_generated(result: dict) -> dict:
     for key in ("title_zh", "summary_zh", "analysis"):
         if not isinstance(result.get(key), str) or not result[key].strip():
@@ -130,7 +155,7 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
 字段要求：
 - title_zh：准确中文标题，不超过35字。
 - summary_zh：60—100字，只写实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
-- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 原始标题：{title}
 原始正文：{text[:12000]}
 """
@@ -142,7 +167,7 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
 只输出JSON数组，每篇一项，包含id、title_zh、summary_zh、analysis四个字段，不要输出其他文字。
 - title_zh：准确中文标题，不超过35字。
 - summary_zh：60—100字，只写该篇实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
-- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
 资料如下：
 """
     for article in articles:
@@ -199,19 +224,11 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
         record.error = None
         session.add(record)
         try:
-            async with asyncio.timeout(60):
-                async with client.stream("GET", candidate_url) as response:
-                    record.http_status = response.status_code
-                    response.raise_for_status()
-                    chunks = bytearray()
-                    async for chunk in response.aiter_bytes(1024 * 256):
-                        chunks.extend(chunk)
-                        if len(chunks) > 3_000_000:
-                            break
-                    encoding = response.encoding or "utf-8"
-                    raw = bytes(chunks)
-                    text_content = raw.decode(encoding, errors="replace")
-                    record.final_url = str(response.url)
+            fetched = await fetch_url(client, candidate_url)
+            record.http_status = fetched["status"]
+            raw = fetched["raw"]
+            text_content = raw.decode(fetched["encoding"], errors="replace")
+            record.final_url = fetched["final_url"]
             digest = hashlib.sha256(raw).hexdigest()
             path = Path(settings.raw_data_dir) / "articles" / f"{candidate.id}.html.gz"
             path.parent.mkdir(parents=True, exist_ok=True)
