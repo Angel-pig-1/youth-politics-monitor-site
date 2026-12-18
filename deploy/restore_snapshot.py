@@ -16,14 +16,6 @@ PUBLIC_DATA = ROOT / "deploy" / "pages-repo" / "backend" / "data"
 PARTS = PUBLIC_DATA / "parts"
 
 
-def expected_size() -> int:
-    result = subprocess.run(
-        ["gh", "api", f"repos/{REPO}/releases/tags/data-snapshot", "--jq", '.assets[] | select(.name=="youth_politics.db.gz") | .size'],
-        check=True, capture_output=True, text=True,
-    )
-    return int(result.stdout.strip())
-
-
 def download_part(index: int, total_size: int, asset_id: int) -> None:
     chunk = (total_size + 7) // 8
     start = index * chunk
@@ -54,13 +46,21 @@ def main() -> None:
     parser.add_argument("--download-only", action="store_true")
     args = parser.parse_args()
     PARTS.mkdir(parents=True, exist_ok=True)
-    total_size = expected_size()
-    asset_id = int(subprocess.run([
-        "gh", "api", f"repos/{REPO}/releases/tags/data-snapshot", "--jq",
-        '.assets[] | select(.name=="youth_politics.db.gz") | .id',
-    ], check=True, capture_output=True, text=True).stdout.strip())
+    release = json.loads(subprocess.run([
+        "gh", "api", f"repos/{REPO}/releases/tags/data-snapshot",
+    ], check=True, capture_output=True, text=True).stdout)
+    asset = next(item for item in release["assets"] if item["name"] == "youth_politics.db.gz")
+    total_size = asset["size"]
+    asset_id = asset["id"]
+    updated_at = asset["updated_at"]
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda index: download_part(index, total_size, asset_id), range(8)))
+    current_release = json.loads(subprocess.run([
+        "gh", "api", f"repos/{REPO}/releases/tags/data-snapshot",
+    ], check=True, capture_output=True, text=True).stdout)
+    current_asset = next(item for item in current_release["assets"] if item["name"] == "youth_politics.db.gz")
+    if current_asset["updated_at"] != updated_at:
+        raise RuntimeError("下载期间快照已更新，请清理分段后重新下载")
     data = b"".join((PARTS / f"part-{index}").read_bytes() for index in range(8))
     assert len(data) == total_size, (len(data), total_size)
     raw = gzip.decompress(data)
