@@ -143,7 +143,7 @@ class GdeltCollector:
                     run.status = "rate_limited"
                     run.error = "GDELT 429，按Retry-After或指数退避"
                     await self.session.commit()
-                    if attempt == 4:
+                    if attempt == 1:
                         raise RateLimitExceeded("GDELT持续限流，本次任务安全停止")
                     retry_after = response.headers.get("Retry-After")
                     delay = float(retry_after) if retry_after and retry_after.isdigit() else 30 * (2 ** attempt)
