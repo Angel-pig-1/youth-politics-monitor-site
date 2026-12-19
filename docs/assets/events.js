@@ -6,6 +6,7 @@ const eventPagination = document.querySelector("#event-pagination");
 const eventExport = document.querySelector("#event-export");
 let eventRecords = [];
 let filteredEvents = [];
+let filteredSourceCount = 0;
 let currentEventPage = 1;
 const eventPageSize = 20;
 
@@ -27,10 +28,18 @@ function eventFilters() {
 function filterEventRecords() {
   const filters = eventFilters();
   const q = filters.q.trim().toLocaleLowerCase();
-  filteredEvents = eventRecords.filter((event) => {
+  const matched = eventRecords.filter((event) => {
     const text = `${event.title} ${event.summary} ${event.source} ${event.country_name}`.toLocaleLowerCase();
     return (!q || text.includes(q)) && (!filters.country || event.countries.includes(filters.country)) && (!filters.issue || event.issues.includes(filters.issue)) && (!filters.year || event.date.startsWith(filters.year)) && (!filters.date || event.date === filters.date);
   });
+  filteredSourceCount = matched.length;
+  const groups = new Map();
+  for (const event of matched) {
+    const key = `${event.title}\n${event.summary}`;
+    if (!groups.has(key)) groups.set(key, {...event, members: [event]});
+    else groups.get(key).members.push(event);
+  }
+  filteredEvents = Array.from(groups.values());
   currentEventPage = 1;
   const search = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
   history.replaceState(null, "", `${location.pathname}${search.size ? `?${search}` : ""}`);
@@ -45,7 +54,7 @@ function csvEventCell(value) {
 
 function exportFilteredEvents() {
   const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url"];
-  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]);
+  const rows = filteredEvents.flatMap((group) => group.members.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]));
   const content = "\ufeff" + [header, ...rows].map((row) => row.map(csvEventCell).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([content], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
@@ -60,11 +69,11 @@ function renderEvents() {
   currentEventPage = Math.min(currentEventPage, pages);
   const start = (currentEventPage - 1) * eventPageSize;
   const items = filteredEvents.slice(start, start + eventPageSize);
-  eventTotal.textContent = filteredEvents.length.toLocaleString("zh-CN");
+  eventTotal.textContent = filteredSourceCount.toLocaleString("zh-CN");
   eventPage.textContent = `第 ${currentEventPage} / ${pages} 页 · 原文简述 ${eventRecords.filter((event) => event.enriched).length.toLocaleString("zh-CN")}`;
   eventList.innerHTML = items.length ? items.map((event) => {
     const source = safeEventUrl(event.source);
-    return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><span>${escapeEventHtml(event.location || `${event.country_name}关联`)}</span><strong>公开资料</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
+    return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><span>${escapeEventHtml(event.location || `${event.country_name}关联`)}</span><strong>${event.members.length > 1 ? `公开资料 · 同文${event.members.length}源` : "公开资料"}</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
   }).join("") : '<div class="empty-state"><h2>当前条件下没有记录</h2></div>';
   eventPagination.innerHTML = `${currentEventPage > 1 ? '<button class="button button-light" data-page="previous">← 上一页</button>' : ""}<span>${currentEventPage} / ${pages}</span>${currentEventPage < pages ? '<button class="button button-light" data-page="next">下一页 →</button>' : ""}`;
 }
