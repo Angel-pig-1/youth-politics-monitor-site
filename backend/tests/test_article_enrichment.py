@@ -350,3 +350,24 @@ async def test_ready_short_analysis_can_be_regenerated(monkeypatch):
             await session.execute(delete(BulkCandidate).where(BulkCandidate.id == candidate_id))
             await session.execute(delete(BulkFile).where(BulkFile.url == file_url))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_generate_chinese_retries_with_analysis_feedback(monkeypatch):
+    from app.article_enrichment import generate_chinese
+
+    responses = iter([
+        '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动"}',
+        '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动。巴黎学生举行集会并要求校方增加教育经费。"}',
+    ])
+    prompts = []
+
+    async def fake_request(client, model, prompt, num_predict, schema=None):
+        prompts.append(prompt)
+        return next(responses)
+
+    monkeypatch.setattr("app.article_enrichment.request_generation", fake_request)
+    result = await generate_chinese(None, "test-model", "Student protest", "Students marched in Paris.")
+    assert result["analysis"].startswith("青年行动。巴黎学生")
+    assert len(prompts) == 2
+    assert "上一次研判过于笼统" in prompts[1]
