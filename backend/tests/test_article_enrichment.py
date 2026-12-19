@@ -371,3 +371,53 @@ async def test_generate_chinese_retries_with_analysis_feedback(monkeypatch):
     assert result["analysis"].startswith("青年行动。巴黎学生")
     assert len(prompts) == 2
     assert "上一次研判过于笼统" in prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_short_batch_generates_and_saves_each_record(monkeypatch):
+    from app.article_enrichment import generate_short_batch
+
+    articles = [
+        {"id": "a", "title": "Students rally in Paris", "text": "Students rallied in Paris for education funding."},
+        {"id": "b", "title": "Students rally in Berlin", "text": "Students rallied in Berlin for education funding."},
+    ]
+    generated = {
+        "a": {"title_zh": "巴黎学生集会", "summary_zh": "巴黎学生要求增加教育经费。", "analysis": "青年行动。巴黎学生集会并要求增加教育经费。"},
+        "b": {"title_zh": "柏林学生集会", "summary_zh": "柏林学生要求增加教育经费。", "analysis": "青年行动。柏林学生集会并要求增加教育经费。"},
+    }
+    saved = []
+
+    async def fake_batch(client, model, items):
+        assert items == articles
+        return generated
+
+    async def fake_save(candidate_id, content):
+        saved.append((candidate_id, content))
+
+    monkeypatch.setattr("app.article_enrichment.generate_chinese_batch", fake_batch)
+    monkeypatch.setattr("app.article_enrichment.save_generated", fake_save)
+    results = await generate_short_batch(articles, None, "test")
+    assert [item["status"] for item in results] == ["ready", "ready"]
+    assert saved == [("a", generated["a"]), ("b", generated["b"])]
+
+
+@pytest.mark.asyncio
+async def test_short_batch_falls_back_to_individual_generation(monkeypatch):
+    from app.article_enrichment import generate_short_batch
+
+    articles = [{"id": "a", "title": "Students rally in Paris", "text": "Students rallied in Paris for education funding."}]
+
+    async def fake_batch(client, model, items):
+        raise ValueError("batch failed")
+
+    async def fake_single(client, model, title, text):
+        return {"title_zh": "巴黎学生集会", "summary_zh": "巴黎学生要求增加教育经费。", "analysis": "青年行动。巴黎学生集会并要求增加教育经费。"}
+
+    async def fake_save(candidate_id, content):
+        assert candidate_id == "a"
+
+    monkeypatch.setattr("app.article_enrichment.generate_chinese_batch", fake_batch)
+    monkeypatch.setattr("app.article_enrichment.generate_chinese", fake_single)
+    monkeypatch.setattr("app.article_enrichment.save_generated", fake_save)
+    results = await generate_short_batch(articles, None, "test")
+    assert results[0]["status"] == "ready"
