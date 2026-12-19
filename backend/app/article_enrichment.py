@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import select
 
 from .config import BASE_DIR, settings
-from .database import SessionLocal
+from .database import SessionLocal, commit_with_retry
 from .models import ArticleContent, BulkCandidate, EventCandidate, utc_now
 
 
@@ -224,7 +224,7 @@ async def save_generated(candidate_id: str, generated: dict) -> None:
             raise ValueError("资料记录不存在")
         await apply_generated(session, candidate, record, generated)
         record.fetched_at = utc_now()
-        await session.commit()
+        await commit_with_retry(session)
 
 
 async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx.AsyncClient, model: str, defer_generation: bool = False) -> dict:
@@ -277,7 +277,7 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
                     generated = await generate_chinese(ollama, model, extracted["title"] or candidate.url, extracted["text"])
                 await apply_generated(session, candidate, record, generated)
             record.fetched_at = utc_now()
-            await session.commit()
+            await commit_with_retry(session)
             result = {"id": candidate_id, "status": record.content_status, "title": candidate.title_zh}
             if duplicate:
                 result["reused"] = True
@@ -293,7 +293,7 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             existing.content_status = "error"
             existing.error = str(error) or type(error).__name__
             existing.fetched_at = utc_now()
-            await session.commit()
+            await commit_with_retry(session)
             return {"id": candidate_id, "status": "error", "error": existing.error}
 
 
