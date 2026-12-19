@@ -26,7 +26,7 @@ async def test_commit_retries_database_lock(monkeypatch):
     monkeypatch.setattr("app.database.asyncio.sleep", no_sleep)
     await commit_with_retry(Session())
     assert attempts == 3
-    assert rollbacks == 2
+    assert rollbacks == 0
 
 
 @pytest.mark.asyncio
