@@ -391,12 +391,14 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
 async def generate_short_batch(articles: list[dict], ollama: httpx.AsyncClient, model: str) -> list[dict]:
     if not articles:
         return []
+    print(json.dumps({"ids": [article["id"] for article in articles], "status": "batch_started", "count": len(articles)}, ensure_ascii=False), flush=True)
     generated = {}
     partial = {}
     try:
         async with asyncio.timeout(840):
             generated = await generate_chinese_batch(ollama, model, articles)
     except Exception as error:
+        print(json.dumps({"ids": [article["id"] for article in articles], "status": "batch_error", "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
         partial = error.generated if isinstance(error, IncompleteBatchError) else {}
     results = []
     for article in articles:
