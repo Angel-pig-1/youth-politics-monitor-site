@@ -41,6 +41,10 @@ def e(value) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
+def iso_date(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
 def write_page(filename: str, title: str, content: str, prefix: str = "") -> None:
     path = OUTPUT_DIR / filename
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -235,10 +239,10 @@ def write_data(data: dict) -> None:
     (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if "movements" in data:
         movement_records = [{
-            "id": item.id, "slug": item.slug, "name_zh": item.name_zh, "name_original": item.name_original,
-            "summary": item.summary, "start_date": item.start_date.isoformat() if item.start_date else None,
-            "end_date": item.end_date.isoformat() if item.end_date else None, "status": item.status,
-            "status_as_of": item.status_as_of.isoformat() if item.status_as_of else None,
+            "id": getattr(item, "id", item.slug), "slug": item.slug, "name_zh": item.name_zh, "name_original": item.name_original,
+            "summary": item.summary, "start_date": iso_date(item.start_date),
+            "end_date": iso_date(item.end_date), "status": item.status,
+            "status_as_of": iso_date(item.status_as_of),
         } for item in data["movements"]]
         (data_dir / "movements.json").write_text(json.dumps(movement_records, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if data["enrichment"]:
