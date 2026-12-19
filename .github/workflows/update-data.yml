@@ -134,6 +134,10 @@ jobs:
               ../.venv/bin/python -m app.gdelt_bulk --date "$START_DATE" --end-date "$TARGET_DATE" --download-concurrency 4 --retain-raw-days 7
             fi
           fi
+      - name: Save collected snapshot before website validation
+        run: |
+          gzip -c -9 backend/data/youth_politics.db > backend/data/youth_politics.db.gz
+          gh release upload data-snapshot backend/data/youth_politics.db.gz --clobber
       - name: Generate Chinese content and static website
         working-directory: backend
         run: |
@@ -226,7 +230,7 @@ jobs:
               media_page = (root / 'media.html').read_text()
               for generated in media_enrichment.values():
                   assert all(generated.get(key) for key in ('title_zh', 'summary_zh', 'analysis'))
-                  assert html.escape(generated['title_zh']) in media_page
+                  assert html.escape(generated['title_zh']) in media_page, f"中文资料页缺少成稿：{generated['title_zh']}"
           enrichment_path = root / 'data/enrichment.json'
           if enrichment_path.exists():
               enrichment = json.loads(enrichment_path.read_text())
@@ -238,10 +242,6 @@ jobs:
                       assert by_id[event_id]['summary'] == generated['summary_zh']
                       assert by_id[event_id]['analysis'] == generated['analysis']
           PY
-      - name: Save latest public snapshot
-        run: |
-          gzip -c -9 backend/data/youth_politics.db > backend/data/youth_politics.db.gz
-          gh release upload data-snapshot backend/data/youth_politics.db.gz --clobber
       - name: Publish updated website
         run: |
           git config user.name 'Youth Politics Monitor'
