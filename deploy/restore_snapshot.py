@@ -53,6 +53,13 @@ def main() -> None:
     total_size = asset["size"]
     asset_id = asset["id"]
     updated_at = asset["updated_at"]
+    metadata = {"id": asset_id, "size": total_size, "updated_at": updated_at}
+    metadata_path = PARTS / "asset.json"
+    previous_metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else None
+    if previous_metadata != metadata:
+        for path in PARTS.glob("part-*"):
+            path.unlink()
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda index: download_part(index, total_size, asset_id), range(8)))
     current_release = json.loads(subprocess.run([
