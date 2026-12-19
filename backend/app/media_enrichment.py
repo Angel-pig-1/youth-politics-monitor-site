@@ -31,11 +31,17 @@ async def save_media_generated(article_id: str, generated: dict) -> None:
             await session.commit()
 
 
+def apply_media_unavailable(article: MediaArticle) -> None:
+    article.relevance_level = "source_unavailable"
+    if article.analysis_text is None or len(article.analysis_text) < 18:
+        article.analysis_text = "原始页面可提取正文不足，暂未形成有效中文研判。"
+
+
 async def mark_media_unavailable(article_id: str) -> None:
     async with SessionLocal() as session:
         article = await session.get(MediaArticle, article_id)
         if article:
-            article.relevance_level = "source_unavailable"
+            apply_media_unavailable(article)
             await commit_with_retry(session)
 
 
@@ -92,6 +98,7 @@ async def main() -> None:
                 MediaArticle.analysis_text.is_not(None),
                 MediaArticle.analysis_text.not_like("%原文：%"),
                 func.length(MediaArticle.analysis_text) < 18,
+                (MediaArticle.relevance_level.is_(None)) | (MediaArticle.relevance_level != "source_unavailable"),
             )
         elif args.retry_unavailable and not args.retry_all:
             statement = statement.where(MediaArticle.summary_zh.like("%原文：%"))
