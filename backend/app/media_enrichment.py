@@ -8,13 +8,15 @@ from pathlib import Path
 import httpx
 from sqlalchemy import case, func, select
 
-from .article_enrichment import extract_article, fetch_url, generate_chinese
+from .article_enrichment import MANUAL_REVIEW, extract_article, fetch_url, generate_chinese
 from .config import settings
 from .database import SessionLocal, commit_with_retry, database_write_lock
 from .models import MediaArticle, MediaArticleContext, utc_now
 
 
 def apply_media_generated(article: MediaArticle, generated: dict) -> None:
+    if article.relevance_level == MANUAL_REVIEW:
+        raise ValueError("人工复核档案不覆盖")
     article.title_zh = generated["title_zh"]
     article.summary_zh = generated["summary_zh"]
     article.analysis_text = generated["analysis"]
@@ -32,6 +34,8 @@ async def save_media_generated(article_id: str, generated: dict) -> None:
 
 
 def apply_media_unavailable(article: MediaArticle) -> None:
+    if article.relevance_level == MANUAL_REVIEW:
+        return
     article.relevance_level = "source_unavailable"
     if article.analysis_text is None or len(article.analysis_text) < 18:
         article.analysis_text = "原始页面可提取正文不足，暂未形成有效中文研判。"
@@ -50,6 +54,8 @@ async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
         article = await session.get(MediaArticle, article_id)
         if not article:
             return {"id": article_id, "status": "error", "error": "新闻记录不存在"}
+        if article.relevance_level == MANUAL_REVIEW:
+            return {"id": article_id, "status": "reviewed", "title": article.title_zh}
         url = article.url
         title = article.title
     try:
@@ -87,7 +93,9 @@ async def main() -> None:
     parser.add_argument("--relevant-only", action="store_true")
     args = parser.parse_args()
     async with SessionLocal() as session:
-        statement = select(MediaArticle.id).order_by(
+        statement = select(MediaArticle.id).where(
+            (MediaArticle.relevance_level.is_(None)) | (MediaArticle.relevance_level != MANUAL_REVIEW)
+        ).order_by(
             case((MediaArticle.relevance_level.in_(["高", "中"]), 0), else_=1),
             MediaArticle.seen_at.desc(), MediaArticle.id,
         )
