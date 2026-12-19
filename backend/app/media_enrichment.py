@@ -10,7 +10,7 @@ from sqlalchemy import case, select
 
 from .article_enrichment import extract_article, fetch_url, generate_chinese
 from .config import settings
-from .database import SessionLocal
+from .database import SessionLocal, commit_with_retry
 from .models import MediaArticle, MediaArticleContext, utc_now
 
 
@@ -27,7 +27,7 @@ async def save_media_generated(article_id: str, generated: dict) -> None:
         if not article:
             raise ValueError("新闻记录不存在")
         apply_media_generated(article, generated)
-        await session.commit()
+        await commit_with_retry(session)
 
 
 async def mark_media_unavailable(article_id: str) -> None:
@@ -35,7 +35,7 @@ async def mark_media_unavailable(article_id: str) -> None:
         article = await session.get(MediaArticle, article_id)
         if article:
             article.relevance_level = "source_unavailable"
-            await session.commit()
+            await commit_with_retry(session)
 
 
 async def fetch_media(article_id: str, client: httpx.AsyncClient) -> dict:
