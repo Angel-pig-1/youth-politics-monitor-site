@@ -12,7 +12,7 @@ import httpx
 from sqlalchemy import select
 
 from .config import BASE_DIR, settings
-from .database import SessionLocal, commit_with_retry
+from .database import SessionLocal, commit_with_retry, database_write_lock
 from .models import ArticleContent, BulkCandidate, EventCandidate, utc_now
 
 
@@ -155,6 +155,38 @@ async def request_generation(ollama: httpx.AsyncClient, model: str, prompt: str,
     return response.json()["response"]
 
 
+YOUTH_EVIDENCE = re.compile(
+    r"\b(youth|young people|students?|teenagers?|schoolchildren|pupils?|étudiants?|étudiantes?|"
+    r"estudiantes?|studenten|studierende|studenti|studentessa|studentes[sa]?|ungdom|unge|"
+    r"giovani|jóvenes|tineri|nuoret|opiskelij\w*|öğrenci\w*|学生|青年)\b",
+    re.IGNORECASE,
+)
+ACTION_EVIDENCE = re.compile(
+    r"\b(protests?|protesting|strikes?|rall(?:y|ies)|demonstrations?|walkouts?|occup(?:y|ied|ation)|"
+    r"encampments?|activism|marches?|bloc(?:k|ked|kade)|sit-?ins?|grèves?|manifestations?|"
+    r"huelgas?|manifestaciones|proteste|scioper\w*|protest\w*|manifestaç\w*|抗议|罢课|集会|占领)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_youth_classification(generated: dict, title: str, text: str) -> dict:
+    evidence = f"{title}\n{text}"
+    if generated["analysis"].lstrip().startswith(("青年行动", "属于青年行动")):
+        has_youth = bool(YOUTH_EVIDENCE.search(evidence))
+        has_action = bool(ACTION_EVIDENCE.search(evidence))
+        if has_youth and not has_action:
+            generated["analysis"] = "青年议题。原文涉及青年或学生，但未提供其发起抗议、集会、占领等行动的充分证据。"
+        elif not has_youth:
+            generated["analysis"] = "非青年政治行动或背景资料。原文未提供青年参与行动的充分证据，概要仅保留报道事实。"
+    return generated
+
+
+def validate_analysis_detail(generated: dict) -> dict:
+    if len(generated["analysis"]) < 18:
+        raise ValueError("中文研判过于笼统，需要说明具体行动或议题")
+    return generated
+
+
 async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, text: str) -> dict:
     prompt = f"""你是政治监测资料编辑。根据原始报道生成准确、具体、可读的中文内容。只输出JSON，不要添加原文没有的事实。
 字段要求：
@@ -173,7 +205,8 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
         "required": ["title_zh", "summary_zh", "location_zh", "analysis"],
         "additionalProperties": False,
     }
-    return parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
+    generated = parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
+    return validate_analysis_detail(validate_youth_classification(generated, title, text))
 
 
 async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles: list[dict]) -> dict[str, dict]:
@@ -199,7 +232,11 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
         },
     }
     value = await request_generation(client, model, prompt, max(1200, len(articles) * 400), schema=schema)
-    return parse_generated_batch(value, {article["id"] for article in articles})
+    generated = parse_generated_batch(value, {article["id"] for article in articles})
+    return {
+        article["id"]: validate_analysis_detail(validate_youth_classification(generated[article["id"]], article["title"], article["text"]))
+        for article in articles
+    }
 
 
 async def apply_generated(session, candidate: BulkCandidate, record: ArticleContent, generated: dict) -> None:
@@ -217,14 +254,50 @@ async def apply_generated(session, candidate: BulkCandidate, record: ArticleCont
 
 
 async def save_generated(candidate_id: str, generated: dict) -> None:
+    async with database_write_lock():
+        async with SessionLocal() as session:
+            candidate = await session.get(BulkCandidate, candidate_id)
+            record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
+            if not candidate or not record:
+                raise ValueError("资料记录不存在")
+            await apply_generated(session, candidate, record, generated)
+            record.fetched_at = utc_now()
+            await session.commit()
+
+
+async def enrich_stored(candidate_id: str, ollama: httpx.AsyncClient, model: str) -> dict:
     async with SessionLocal() as session:
-        candidate = await session.get(BulkCandidate, candidate_id)
         record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
-        if not candidate or not record:
-            raise ValueError("资料记录不存在")
-        await apply_generated(session, candidate, record, generated)
-        record.fetched_at = utc_now()
-        await commit_with_retry(session)
+        if not record or record.content_status not in {"fetched", "error"} or not record.content_text:
+            return {"id": candidate_id, "status": "not_stored"}
+        title = record.title_original or record.url or candidate_id
+        text = record.content_text
+        duplicate = await session.scalar(select(ArticleContent).where(
+            ArticleContent.candidate_id != candidate_id,
+            ArticleContent.content_status == "ready",
+            ArticleContent.title_original == record.title_original,
+            ArticleContent.content_text == record.content_text,
+            ArticleContent.generated_json.is_not(None),
+        ).limit(1))
+        duplicate_generated = dict(duplicate.generated_json) if duplicate else None
+        if duplicate_generated:
+            try:
+                validate_analysis_detail(duplicate_generated)
+            except ValueError:
+                duplicate_generated = None
+    try:
+        if duplicate_generated:
+            generated = duplicate_generated
+        else:
+            async with asyncio.timeout(600):
+                generated = await generate_chinese(ollama, model, title, text)
+        await save_generated(candidate_id, generated)
+        result = {"id": candidate_id, "status": "ready", "title": generated["title_zh"], "stored": True}
+        if duplicate_generated:
+            result["reused"] = True
+        return result
+    except Exception as error:
+        return {"id": candidate_id, "status": "error", "error": str(error) or type(error).__name__}
 
 
 async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx.AsyncClient, model: str, defer_generation: bool = False) -> dict:
@@ -241,6 +314,7 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
         record.error = None
         session.add(record)
         try:
+            await commit_with_retry(session)
             fetched = await fetch_url(client, candidate_url)
             record.http_status = fetched["status"]
             raw = fetched["raw"]
@@ -257,13 +331,20 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             record.content_text = extracted["text"] or None
             duplicate = None
             if len(extracted["text"]) >= 200:
-                duplicate = await session.scalar(select(ArticleContent).where(
-                    ArticleContent.candidate_id != candidate.id,
-                    ArticleContent.content_status == "ready",
-                    ArticleContent.title_original == record.title_original,
-                    ArticleContent.content_text == record.content_text,
-                    ArticleContent.generated_json.is_not(None),
-                ).limit(1))
+                with session.no_autoflush:
+                    duplicate = await session.scalar(select(ArticleContent).where(
+                        ArticleContent.candidate_id != candidate.id,
+                        ArticleContent.content_status == "ready",
+                        ArticleContent.title_original == record.title_original,
+                        ArticleContent.content_text == record.content_text,
+                        ArticleContent.generated_json.is_not(None),
+                    ).limit(1))
+                await session.commit()
+            if duplicate:
+                try:
+                    validate_analysis_detail(duplicate.generated_json)
+                except ValueError:
+                    duplicate = None
             if duplicate:
                 await apply_generated(session, candidate, record, duplicate.generated_json)
             elif len(extracted["text"]) < 200:
@@ -303,10 +384,13 @@ async def main() -> None:
     parser.add_argument("--concurrency", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--model", default="gemma3:12b")
     parser.add_argument("--retry-failed", action="store_true")
+    parser.add_argument("--stored-only", action="store_true")
     parser.add_argument("--batch-size", type=int, default=1, choices=range(1, 9))
     parser.add_argument("--region", choices=("all", "europe"), default="all")
     parser.add_argument("--country", help="按事件国家代码处理，例如 FR")
     args = parser.parse_args()
+    if args.stored_only and args.batch_size != 1:
+        parser.error("--stored-only使用逐篇生成，请保持--batch-size 1")
     async with SessionLocal() as session:
         statement = select(BulkCandidate.id).where(BulkCandidate.url.is_not(None)).order_by(BulkCandidate.seen_at.desc(), BulkCandidate.id)
         if args.region == "europe" or args.country:
@@ -315,7 +399,13 @@ async def main() -> None:
                 statement = statement.where(EventCandidate.country_code != "US")
             if args.country:
                 statement = statement.where(EventCandidate.country_code == args.country.upper())
-        if args.retry_failed:
+        if args.stored_only:
+            statement = statement.join(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(
+                ArticleContent.content_status.in_(["fetched", "error"]),
+                ArticleContent.generated_json.is_(None),
+                ArticleContent.content_text.is_not(None),
+            )
+        elif args.retry_failed:
             statement = statement.outerjoin(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(ArticleContent.generated_json.is_(None)).order_by((ArticleContent.content_status == "fetched").desc(), BulkCandidate.seen_at.desc(), BulkCandidate.id)
         else:
             statement = statement.where(~BulkCandidate.id.in_(select(ArticleContent.candidate_id)))
@@ -325,7 +415,10 @@ async def main() -> None:
         async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(900)) as ollama:
             async def run_one(candidate_id):
                 async with semaphore:
-                    result = await enrich_one(candidate_id, client, ollama, args.model)
+                    if args.stored_only:
+                        result = await enrich_stored(candidate_id, ollama, args.model)
+                    else:
+                        result = await enrich_one(candidate_id, client, ollama, args.model)
                     print(json.dumps(result, ensure_ascii=False), flush=True)
                     return result
 
