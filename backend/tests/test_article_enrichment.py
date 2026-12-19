@@ -421,3 +421,24 @@ async def test_short_batch_falls_back_to_individual_generation(monkeypatch):
     monkeypatch.setattr("app.article_enrichment.save_generated", fake_save)
     results = await generate_short_batch(articles, None, "test")
     assert results[0]["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_generate_chinese_retries_incomplete_json(monkeypatch):
+    from app.article_enrichment import generate_chinese
+
+    responses = iter([
+        '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动。巴黎学生',
+        '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动。巴黎学生集会并要求校方回应诉求。"}',
+    ])
+    prompts = []
+
+    async def fake_request(client, model, prompt, num_predict, schema=None):
+        prompts.append(prompt)
+        return next(responses)
+
+    monkeypatch.setattr("app.article_enrichment.request_generation", fake_request)
+    result = await generate_chinese(None, "test-model", "Student protest", "Students marched in Paris.")
+    assert result["analysis"].startswith("青年行动。巴黎学生")
+    assert len(prompts) == 2
+    assert "上一次JSON不完整" in prompts[1]
