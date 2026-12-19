@@ -107,12 +107,20 @@ def test_saved_movements_accept_database_dates_and_saved_strings(tmp_path, monke
 
     monkeypatch.setattr(static_site, "OUTPUT_DIR", tmp_path)
     (tmp_path / "data").mkdir()
-    saved = {"slug": "saved", "start_date": "2026-09-17"}
+    saved = {
+        "slug": "saved", "name_zh": "学生行动", "name_original": "Student action", "summary": "学生提出诉求。",
+        "start_date": "2026-09-17", "end_date": None, "status": "active", "status_as_of": "2026-12-19",
+    }
     (tmp_path / "data/movements.json").write_text(json.dumps([saved]), encoding="utf-8")
     existing = SimpleNamespace(slug="existing", start_date=date(2024, 1, 1))
     movements = static_site.merge_saved_movements([existing])
     assert [item.slug for item in movements] == ["saved", "existing"]
     assert movements[1] is existing
+    static_site.write_data({"events": [], "risk": {}, "enrichment": {}, "movements": movements[:1]})
+    written = json.loads((tmp_path / "data/movements.json").read_text())
+    assert written[0]["id"] == "saved"
+    assert written[0]["start_date"] == "2026-09-17"
+    assert written[0]["status_as_of"] == "2026-12-19"
 
 
 def test_saved_organizations_survive_site_regeneration(tmp_path, monkeypatch):
