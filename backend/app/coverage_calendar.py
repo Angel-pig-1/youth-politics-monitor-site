@@ -36,7 +36,13 @@ def calendar_year(year: int, records: list[dict], today: date | None = None) -> 
     while current.year == year and current <= today:
         days.append(current.isoformat())
         current += timedelta(days=1)
-    actual = {(item["country_code"], item["theme"], item["date"]): item for item in records if item["date"].startswith(str(year))}
+    status_priority = {"error": 0, "rate_limited": 0, "source_unavailable": 1, "no_result": 2, "complete": 3}
+    ordered = sorted(
+        (item for item in records if item["date"].startswith(str(year))),
+        key=lambda item: (item.get("span", 0), -status_priority.get(item["status"], 0)),
+        reverse=True,
+    )
+    actual = {(item["country_code"], item["theme"], item["date"]): item for item in ordered}
     countries = []
     summary = Counter()
     for item in COUNTRY_DATA:
@@ -64,13 +70,24 @@ def calendar_year(year: int, records: list[dict], today: date | None = None) -> 
 
 def build_calendar(data: dict, today: date | None = None) -> None:
     today = today or datetime.now(timezone.utc).date()
-    records = [{
-        "country_code": run.country_code,
-        "theme": run.theme,
-        "date": run.window_start.date().isoformat(),
-        "status": run.status,
-        "records_returned": run.records_returned,
-    } for run in data["coverage_records"]]
+    records = []
+    for run in data["coverage_records"]:
+        start = run.window_start.date()
+        end = run.window_end.date()
+        record = {
+            "country_code": run.country_code,
+            "theme": run.theme,
+            "status": run.status,
+            "records_returned": run.records_returned,
+            "span": max((end - start).days, 0),
+        }
+        if run.status in {"no_result", "source_unavailable", "error", "rate_limited"} and start <= end:
+            current = start
+            while current <= end:
+                records.append({**record, "date": current.isoformat()})
+                current += timedelta(days=1)
+        else:
+            records.append({**record, "date": start.isoformat()})
     calendar_dir = OUTPUT_DIR / "data" / "calendar"
     calendar_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
