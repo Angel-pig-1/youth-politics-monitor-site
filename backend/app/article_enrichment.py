@@ -205,7 +205,10 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
         "required": ["title_zh", "summary_zh", "location_zh", "analysis"],
         "additionalProperties": False,
     }
-    generated = parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
+    try:
+        generated = parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
+    except json.JSONDecodeError:
+        generated = parse_generated_json(await request_generation(client, model, prompt + "\n上一次JSON不完整。请重新输出完整合法JSON，所有字符串和括号必须闭合，不要输出JSON以外内容。\n", 600, schema=schema))
     try:
         return validate_analysis_detail(validate_youth_classification(generated, title, text))
     except ValueError as error:
