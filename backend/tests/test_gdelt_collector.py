@@ -146,6 +146,7 @@ async def test_persistent_rate_limit_does_not_block_other_countries(client):
     import app.gdelt_collector as module
 
     calls = 0
+    delays = []
 
     def handler(request):
         nonlocal calls
@@ -154,8 +155,8 @@ async def test_persistent_rate_limit_does_not_block_other_countries(client):
             return httpx.Response(429, text="limited")
         return httpx.Response(200, json={"articles": []})
 
-    async def fast_sleep(_seconds):
-        return None
+    async def fast_sleep(seconds):
+        delays.append(seconds)
 
     original_sleep = module.asyncio.sleep
     module.asyncio.sleep = fast_sleep
@@ -165,7 +166,8 @@ async def test_persistent_rate_limit_does_not_block_other_countries(client):
                 collector = GdeltCollector(session, http_client, rate_seconds=0, max_requests=20)
                 result = await collector.collect(["AD", "AZ"], "climate", datetime(2024, 1, 1, tzinfo=timezone.utc), datetime(2024, 1, 2, tzinfo=timezone.utc))
                 assert result["failed_countries"] == ["AD"]
-                assert calls == 3
+                assert calls == 6
+                assert delays == [30, 60, 120, 240]
                 az_run = await session.scalar(select(CollectionRun).where(CollectionRun.country_code == "AZ"))
                 assert az_run.status == "complete"
     finally:
