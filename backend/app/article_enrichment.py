@@ -16,6 +16,9 @@ from .database import SessionLocal, commit_with_retry, database_write_lock
 from .models import ArticleContent, BulkCandidate, EventCandidate, utc_now
 
 
+MANUAL_REVIEW = "人工复核"
+
+
 class ArticleParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -184,6 +187,8 @@ def validate_youth_classification(generated: dict, title: str, text: str) -> dic
 def validate_analysis_detail(generated: dict) -> dict:
     if len(generated["analysis"]) < 18:
         raise ValueError("中文研判过于笼统，需要说明具体行动或议题")
+    if re.search(r"(?:报道)?日期：|时间戳：", generated["analysis"]):
+        raise ValueError("中文研判不得添加报道日期或时间戳")
     return generated
 
 
@@ -195,7 +200,7 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
 - summary_zh：60—100字，只写实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字。若为讣告、历史回顾、商业报道或无关内容，必须明确说明。
 - 人名使用通行中文译名，机构使用中文全称或通行简称。职务须有原文依据，严格区分国家元首、政府首脑和政党负责人。pro-Palestinian等立场表述不得误作国籍或族裔身份。
 - location_zh：依据正文填写实际行动或报道地点，使用中文国家及城市名；无法确定时填写“地点不明”，不得使用检索关联国替代。
-- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。研判中不添加报道日期或时间戳。
 原始标题：{title}
 原始正文：{text[:12000]}
 """
@@ -212,10 +217,10 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
     try:
         return validate_analysis_detail(validate_youth_classification(generated, title, text))
     except ValueError as error:
-        if "研判过于笼统" not in str(error):
+        if not any(message in str(error) for message in ("研判过于笼统", "不得添加报道日期")):
             raise
     corrective_prompt = prompt + """
-上一次研判过于笼统。请重新生成完整JSON，analysis必须写30—60字，说明具体人物或组织、实际行动或议题、地点、诉求；若证据不足，写明为何只能归为青年议题、背景资料或非青年政治行动。禁止只写“青年行动”“青年议题”“背景资料”，禁止只写报道日期。
+上一次研判不合格。请重新生成完整JSON，analysis必须写30—60字，说明具体人物或组织、实际行动或议题、地点、诉求；若证据不足，写明为何只能归为青年议题、背景资料或非青年政治行动。禁止只写“青年行动”“青年议题”“背景资料”，禁止添加报道日期或时间戳。
 """
     generated = parse_generated_json(await request_generation(client, model, corrective_prompt, 600, schema=schema))
     return validate_analysis_detail(validate_youth_classification(generated, title, text))
@@ -229,7 +234,7 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
 - summary_zh：60—100字，只写该篇实际人物、青年组织、行动、地点和诉求，删除空泛评述，不超过120字；不同资料须分别概括。若为讣告、历史回顾、商业报道或无关内容，明确说明。
 - 人名使用通行中文译名，机构使用中文全称或通行简称。职务须有原文依据，严格区分国家元首、政府首脑和政党负责人。pro-Palestinian等立场表述不得误作国籍或族裔身份。
 - location_zh：依据正文填写实际行动或报道地点，使用中文国家及城市名；无法确定时填写“地点不明”，不得使用检索关联国替代。
-- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。
+- analysis：30—60字，直接标明属于青年行动、青年议题、背景资料或非青年政治行动；学生或青年组织实际参与抗议、集会、占领等活动时，必须归为青年行动。证据不足时不得推测关联，不能把历史回顾当作报道日期的新事件。研判中不添加报道日期或时间戳。
 资料如下：
 """
     for article in articles:
@@ -252,6 +257,8 @@ async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles
 
 
 async def apply_generated(session, candidate: BulkCandidate, record: ArticleContent, generated: dict) -> None:
+    if candidate.relevance_level == MANUAL_REVIEW:
+        raise ValueError("人工复核档案不覆盖")
     record.generated_json = generated
     record.content_status = "ready"
     candidate.title_zh = generated["title_zh"]
@@ -452,6 +459,7 @@ async def main() -> None:
                 ArticleContent.generated_json.is_not(None),
                 ArticleContent.content_text.is_not(None),
                 func.length(func.json_extract(ArticleContent.generated_json, "$.analysis")) < 18,
+                (BulkCandidate.relevance_level.is_(None)) | (BulkCandidate.relevance_level != MANUAL_REVIEW),
             ).order_by(ArticleContent.fetched_at, BulkCandidate.id)
         elif args.stored_only:
             statement = statement.join(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(
