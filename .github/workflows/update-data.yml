@@ -139,6 +139,7 @@ jobs:
         run: |
           cp ../docs/media.html /tmp/media-before.html
           cp ../docs/network.html /tmp/network-before.html
+          cp ../docs/organizations.html /tmp/organizations-before.html
           ../.venv/bin/alembic upgrade head
           ../.venv/bin/python -m app.content_analysis
           ../.venv/bin/python -m app.event_candidates
@@ -159,6 +160,12 @@ jobs:
           relation_count = lambda page: len(re.findall(r'<article class="transmission-card"', page))
           if relation_count(previous_network) > relation_count(current_network):
               network_path.write_text(previous_network)
+          organizations_path = root / 'organizations.html'
+          previous_organizations = Path('/tmp/organizations-before.html').read_text()
+          current_organizations = organizations_path.read_text()
+          organization_count = lambda page: len(re.findall(r'<article class="organization-card"', page))
+          if organization_count(previous_organizations) > organization_count(current_organizations):
+              organizations_path.write_text(previous_organizations)
           media = media_path.read_text()
           media_count = count(media)
           events = json.loads(gzip.decompress((root / 'data/events.json.gz').read_bytes()))
