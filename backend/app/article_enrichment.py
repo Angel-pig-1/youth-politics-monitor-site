@@ -206,6 +206,15 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
         "additionalProperties": False,
     }
     generated = parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
+    try:
+        return validate_analysis_detail(validate_youth_classification(generated, title, text))
+    except ValueError as error:
+        if "研判过于笼统" not in str(error):
+            raise
+    corrective_prompt = prompt + """
+上一次研判过于笼统。请重新生成完整JSON，analysis必须写30—60字，说明具体人物或组织、实际行动或议题、地点、诉求；若证据不足，写明为何只能归为青年议题、背景资料或非青年政治行动。禁止只写“青年行动”“青年议题”“背景资料”，禁止只写报道日期。
+"""
+    generated = parse_generated_json(await request_generation(client, model, corrective_prompt, 600, schema=schema))
     return validate_analysis_detail(validate_youth_classification(generated, title, text))
 
 
