@@ -258,11 +258,13 @@ def build_collection(data: dict) -> None:
 
 def build_media(data: dict) -> None:
     articles = []
+    country_names = {country.code: country.name_zh for country in data["countries"]}
     for article in data["media"]:
         contexts = "".join(f"<span>{e(context.country_code)} · {e(DISPLAY_THEME_NAMES.get(context.theme, context.theme))}</span>" for context in article.contexts)
-        articles.append(f'<article data-search="{e(article.title_zh)} {e(article.title)} {e(article.domain)}"><div class="article-meta"><span>{article.seen_at:%Y.%m.%d}</span><span>{e(article.domain)}</span></div><a href="{e(article.url)}" target="_blank" rel="noreferrer" class="article-title">{e(article.title_zh)}</a><div class="article-contexts">{contexts}</div><p class="chinese-summary">{e(article.summary_zh)}</p><p class="analysis-text"><strong>自动研判：</strong>{e(article.analysis_text)}</p></article>')
+        country_terms = " ".join(f"{context.country_code} {country_names.get(context.country_code, '')}" for context in article.contexts)
+        articles.append(f'<article data-search="{e(article.title_zh)} {e(article.title)} {e(article.domain)} {e(country_terms)}"><div class="article-meta"><span>{article.seen_at:%Y.%m.%d}</span><span>{e(article.domain)}</span></div><a href="{e(article.url)}" target="_blank" rel="noreferrer" class="article-title">{e(article.title_zh)}</a><div class="article-contexts">{contexts}</div><p class="chinese-summary">{e(article.summary_zh)}</p><p class="analysis-text"><strong>自动研判：</strong>{e(article.analysis_text)}</p></article>')
     content = page_header("DOC MEDIA / 新闻资料", "DOC 新闻资料库", f"{len(data['media'])}条新闻均提供中文标题、中文概要、自动研判和原文入口。")
-    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>新闻检索</span><input id="media-search" placeholder="输入中文标题或媒体域名"></label></form><div class="result-toolbar"><p>新闻资料 <strong>{len(articles)}</strong> 条</p></div><div id="media-list" class="article-list">{"".join(articles)}</div><script src="assets/media.js" defer></script>'
+    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>新闻检索</span><input id="media-search" placeholder="输入中文标题或媒体域名"></label></form><div class="result-toolbar"><p>新闻资料 <strong>{len(articles)}</strong> 条</p></div><div id="media-list" class="article-list">{"".join(articles)}</div><script src="assets/media.js?v=20261219-1" defer></script>'
     write_page("media.html", "DOC 新闻资料库", content)
 
 
