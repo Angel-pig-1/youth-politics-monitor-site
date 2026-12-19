@@ -94,14 +94,14 @@ jobs:
                       start = date(2013, 4, 1)
                       while start in existing:
                           start += timedelta(days=1)
-                      target = min(start + timedelta(days=60), target)
+                      target = min(start + timedelta(days=14), target)
                   elif os.environ.get('HISTORY') == 'true':
                       batches = (await session.scalars(select(BulkFile.batch_time).where(BulkFile.source == 'gdelt_gkg_2', BulkFile.status.in_(['complete', 'unavailable'])))).all()
                       existing = {batch.date() for batch in batches}
                       start = date(2015, 2, 19)
                       while start in existing:
                           start += timedelta(days=1)
-                      target = min(start + timedelta(days=60), target)
+                      target = min(start + timedelta(days=14), target)
                   else:
                       latest = await session.scalar(select(func.max(BulkFile.batch_time)).where(BulkFile.status == 'complete'))
                       start = latest.date() + timedelta(days=1) if latest else target
@@ -122,7 +122,7 @@ jobs:
           start = date.fromisoformat(sys.argv[1])
           end = date.fromisoformat(sys.argv[2])
           assert start <= end, '开始日期不能晚于结束日期'
-          limit = 60 if os.environ.get('HISTORY') == 'true' or os.environ.get('LEGACY') == 'true' else 30
+          limit = 14 if os.environ.get('HISTORY') == 'true' or os.environ.get('LEGACY') == 'true' else 30
           assert (end - start).days <= limit, f'本次采集最多{limit + 1}天'
           PY
           fi
