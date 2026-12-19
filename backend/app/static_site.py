@@ -100,6 +100,18 @@ def merge_saved_movements(movements: list) -> list:
     return sorted(by_slug.values(), key=lambda item: str(item.start_date or ""), reverse=True)
 
 
+def merge_saved_organizations(organizations: list) -> list:
+    organizations_path = OUTPUT_DIR / "data" / "organizations.json"
+    if not organizations_path.exists():
+        return organizations
+    saved_organizations = json.loads(organizations_path.read_text(encoding="utf-8"))
+    by_slug = {item.slug: item for item in organizations}
+    for saved in saved_organizations:
+        saved = {**saved, "source": SimpleNamespace(**saved["source"])}
+        by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
+    return sorted(by_slug.values(), key=lambda item: item.name)
+
+
 def merge_saved_transmissions(transmissions: list) -> list:
     transmissions_path = OUTPUT_DIR / "data" / "transmissions.json"
     if not transmissions_path.exists():
@@ -143,6 +155,7 @@ async def load_data() -> dict:
             media_enrichment = json.loads(media_enrichment_path.read_text(encoding="utf-8"))
             apply_media_enrichment(media, media_enrichment)
         organizations = (await session.scalars(select(Organization).options(selectinload(Organization.source)).order_by(Organization.name))).all()
+        organizations = merge_saved_organizations(organizations)
         movements = list((await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all())
         movements = merge_saved_movements(movements)
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
