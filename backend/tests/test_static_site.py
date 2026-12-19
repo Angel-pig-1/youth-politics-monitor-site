@@ -36,6 +36,18 @@ def test_collection_and_media_pages_use_actual_counts(monkeypatch):
     assert "0条新闻均提供中文标题" in pages["media.html"]
 
 
+def test_full_csv_download_uses_release_asset(monkeypatch):
+    import app.static_site as static_site
+
+    pages = {}
+    monkeypatch.setattr(static_site, "write_page", lambda filename, title, content, **kwargs: pages.setdefault(filename, content))
+    static_site.build_events({"countries": [], "events": []})
+    static_site.build_methods({"sources": []})
+    for page in (pages["events.html"], pages["methods.html"]):
+        assert "releases/download/data-snapshot/event-archive.csv" in page
+        assert 'href="data/event-archive.csv"' not in page
+
+
 def test_public_csv_omits_internal_review_status(tmp_path, monkeypatch):
     import csv
 
