@@ -6,11 +6,11 @@ from collections import Counter
 from pathlib import Path
 
 import httpx
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 
 from .article_enrichment import extract_article, fetch_url, generate_chinese
 from .config import settings
-from .database import SessionLocal, commit_with_retry
+from .database import SessionLocal, commit_with_retry, database_write_lock
 from .models import MediaArticle, MediaArticleContext, utc_now
 
 
@@ -22,12 +22,13 @@ def apply_media_generated(article: MediaArticle, generated: dict) -> None:
 
 
 async def save_media_generated(article_id: str, generated: dict) -> None:
-    async with SessionLocal() as session:
-        article = await session.get(MediaArticle, article_id)
-        if not article:
-            raise ValueError("新闻记录不存在")
-        apply_media_generated(article, generated)
-        await commit_with_retry(session)
+    async with database_write_lock():
+        async with SessionLocal() as session:
+            article = await session.get(MediaArticle, article_id)
+            if not article:
+                raise ValueError("新闻记录不存在")
+            apply_media_generated(article, generated)
+            await session.commit()
 
 
 async def mark_media_unavailable(article_id: str) -> None:
@@ -76,6 +77,7 @@ async def main() -> None:
     parser.add_argument("--model-concurrency", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--retry-all", action="store_true")
     parser.add_argument("--retry-unavailable", action="store_true")
+    parser.add_argument("--retry-short-analysis", action="store_true")
     parser.add_argument("--relevant-only", action="store_true")
     args = parser.parse_args()
     async with SessionLocal() as session:
@@ -85,7 +87,13 @@ async def main() -> None:
         )
         if args.country:
             statement = statement.join(MediaArticleContext, MediaArticleContext.article_id == MediaArticle.id).where(MediaArticleContext.country_code == args.country.upper())
-        if args.retry_unavailable and not args.retry_all:
+        if args.retry_short_analysis:
+            statement = statement.where(
+                MediaArticle.analysis_text.is_not(None),
+                MediaArticle.analysis_text.not_like("%原文：%"),
+                func.length(MediaArticle.analysis_text) < 18,
+            )
+        elif args.retry_unavailable and not args.retry_all:
             statement = statement.where(MediaArticle.summary_zh.like("%原文：%"))
         elif not args.retry_all:
             statement = statement.where(
