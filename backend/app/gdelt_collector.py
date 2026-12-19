@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .config import BASE_DIR, settings
 from .content_analysis import analyze_media_article
 from .countries import COUNTRY_DATA, EUROPEAN_COUNTRY_CODES, seed_countries
-from .database import SessionLocal
+from .database import SessionLocal, commit_with_retry
 from .models import CollectionRun, Country, MediaArticle, MediaArticleContext, utc_now
 
 
@@ -110,7 +110,7 @@ class GdeltCollector:
         if run is None:
             run = CollectionRun(country_code=country, theme=theme, window_start=start, window_end=end, query_text=query)
             self.session.add(run)
-            await self.session.commit()
+            await commit_with_retry(self.session)
         return run
 
     async def request(self, run: CollectionRun) -> dict:
@@ -131,7 +131,7 @@ class GdeltCollector:
             run.status = "running"
             run.requested_at = utc_now()
             run.error = None
-            await self.session.commit()
+            await commit_with_retry(self.session)
             try:
                 response = await self.client.get(GDELT_DOC_URL, params=params)
                 self.request_count += 1
@@ -142,8 +142,8 @@ class GdeltCollector:
                 if response.status_code == 429:
                     run.status = "rate_limited"
                     run.error = "GDELT 429，按Retry-After或指数退避"
-                    await self.session.commit()
-                    if attempt == 1:
+                    await commit_with_retry(self.session)
+                    if attempt == 4:
                         raise RateLimitExceeded("GDELT持续限流，本次任务安全停止")
                     retry_after = response.headers.get("Retry-After")
                     delay = float(retry_after) if retry_after and retry_after.isdigit() else 30 * (2 ** attempt)
@@ -159,7 +159,7 @@ class GdeltCollector:
                 self.last_request = time.monotonic()
                 run.status = "error"
                 run.error = str(error)
-                await self.session.commit()
+                await commit_with_retry(self.session)
                 if attempt == 4:
                     raise
                 await asyncio.sleep(2 ** attempt)
@@ -185,7 +185,7 @@ class GdeltCollector:
         if articles and not prepared:
             run.status = "error"
             run.error = f"全部{len(articles)}条返回记录超出采集窗口，已拒绝入库"
-            await self.session.commit()
+            await commit_with_retry(self.session)
             raise ValueError(run.error)
         existing_articles = {}
         urls = list(prepared)
@@ -238,7 +238,7 @@ class GdeltCollector:
         run.finished_at = now
         run.status = "saturated" if len(articles) == 250 else "complete"
         run.error = None
-        await self.session.commit()
+        await commit_with_retry(self.session)
         return new_count
 
     async def collect_window(self, country: str, theme: str, start: datetime, end: datetime, depth: int = 0) -> None:
@@ -254,10 +254,10 @@ class GdeltCollector:
         if duration <= timedelta(days=1) or depth >= 12:
             run.status = "truncated"
             run.error = "该窗口达到250条上限；已保留记录，需更小时间片或另一来源补全"
-            await self.session.commit()
+            await commit_with_retry(self.session)
             return
         run.status = "split"
-        await self.session.commit()
+        await commit_with_retry(self.session)
         midpoint = start + duration / 2
         await self.collect_window(country, theme, start, midpoint, depth + 1)
         await self.collect_window(country, theme, midpoint + timedelta(seconds=1), end, depth + 1)
@@ -283,7 +283,7 @@ class GdeltCollector:
                     run = await self.get_run(country, theme, start, end)
                     run.status = "error"
                     run.error = str(error)
-                    await self.session.commit()
+                    await commit_with_retry(self.session)
                 except Exception:
                     await self.session.rollback()
         return {"requests": self.request_count, "failed_countries": failures}
