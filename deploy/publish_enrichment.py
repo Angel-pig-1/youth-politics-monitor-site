@@ -1,5 +1,6 @@
 import base64
 import csv
+import fcntl
 import gzip
 import json
 import re
@@ -150,7 +151,7 @@ def publish_media_page() -> dict:
     raise RuntimeError("媒体页面发布未完成")
 
 
-def main() -> None:
+def publish_incremental() -> None:
     with sqlite3.connect(ROOT / "backend" / "data" / "youth_politics.db") as connection:
         rows = connection.execute("""
             SELECT e.id, a.generated_json FROM event_candidates e
@@ -175,6 +176,17 @@ def main() -> None:
         event_result["csv"] = publish_event_archive()
     print(json.dumps(event_result, ensure_ascii=False))
     print(json.dumps({"media": media_result}, ensure_ascii=False))
+
+
+def main() -> None:
+    lock_path = ROOT / "backend" / "data" / "publish-enrichment.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            publish_incremental()
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 if __name__ == "__main__":
