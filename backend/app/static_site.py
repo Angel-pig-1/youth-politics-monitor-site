@@ -6,6 +6,7 @@ import json
 import shutil
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
@@ -119,7 +120,14 @@ async def load_data() -> dict:
             media_enrichment = json.loads(media_enrichment_path.read_text(encoding="utf-8"))
             apply_media_enrichment(media, media_enrichment)
         organizations = (await session.scalars(select(Organization).options(selectinload(Organization.source)).order_by(Organization.name))).all()
-        movements = (await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all()
+        movements = list((await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all())
+        movements_path = OUTPUT_DIR / "data" / "movements.json"
+        if movements_path.exists():
+            saved_movements = json.loads(movements_path.read_text(encoding="utf-8"))
+            by_slug = {item.slug: item for item in movements}
+            for saved in saved_movements:
+                by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
+            movements = sorted(by_slug.values(), key=lambda item: item.start_date or "", reverse=True)
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
         sources = (await session.scalars(select(Source).order_by(Source.published_at.desc().nullslast()))).all()
         files_count = await session.scalar(select(func.count(BulkFile.id))) or 0
@@ -177,6 +185,14 @@ def write_data(data: dict) -> None:
         chunks.append(name)
     (data_dir / "events-chunks.json").write_text(json.dumps({"chunks": chunks}, separators=(",", ":")), encoding="utf-8")
     (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    if "movements" in data:
+        movement_records = [{
+            "id": item.id, "slug": item.slug, "name_zh": item.name_zh, "name_original": item.name_original,
+            "summary": item.summary, "start_date": item.start_date.isoformat() if item.start_date else None,
+            "end_date": item.end_date.isoformat() if item.end_date else None, "status": item.status,
+            "status_as_of": item.status_as_of.isoformat() if item.status_as_of else None,
+        } for item in data["movements"]]
+        (data_dir / "movements.json").write_text(json.dumps(movement_records, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if data["enrichment"]:
         (data_dir / "enrichment.json").write_text(json.dumps(data["enrichment"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     with (data_dir / "event-archive.csv").open("w", encoding="utf-8-sig", newline="") as output:
