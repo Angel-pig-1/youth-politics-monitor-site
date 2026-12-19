@@ -89,6 +89,17 @@ def apply_media_enrichment(media: list, enrichment: dict) -> None:
             article.analysis_text = generated["analysis"]
 
 
+def merge_saved_movements(movements: list) -> list:
+    movements_path = OUTPUT_DIR / "data" / "movements.json"
+    if not movements_path.exists():
+        return movements
+    saved_movements = json.loads(movements_path.read_text(encoding="utf-8"))
+    by_slug = {item.slug: item for item in movements}
+    for saved in saved_movements:
+        by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
+    return sorted(by_slug.values(), key=lambda item: str(item.start_date or ""), reverse=True)
+
+
 def merge_saved_transmissions(transmissions: list) -> list:
     transmissions_path = OUTPUT_DIR / "data" / "transmissions.json"
     if not transmissions_path.exists():
@@ -133,13 +144,7 @@ async def load_data() -> dict:
             apply_media_enrichment(media, media_enrichment)
         organizations = (await session.scalars(select(Organization).options(selectinload(Organization.source)).order_by(Organization.name))).all()
         movements = list((await session.scalars(select(Movement).order_by(Movement.start_date.desc()))).all())
-        movements_path = OUTPUT_DIR / "data" / "movements.json"
-        if movements_path.exists():
-            saved_movements = json.loads(movements_path.read_text(encoding="utf-8"))
-            by_slug = {item.slug: item for item in movements}
-            for saved in saved_movements:
-                by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
-            movements = sorted(by_slug.values(), key=lambda item: item.start_date or "", reverse=True)
+        movements = merge_saved_movements(movements)
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
         transmissions = merge_saved_transmissions(transmissions)
         sources = (await session.scalars(select(Source).order_by(Source.published_at.desc().nullslast()))).all()
