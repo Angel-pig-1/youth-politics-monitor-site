@@ -96,3 +96,20 @@ def test_saved_transmissions_survive_site_regeneration(tmp_path, monkeypatch):
     assert [item.slug for item in transmissions] == ["france-dk", "existing"]
     assert transmissions[0].source.url == "https://example.org/dk"
     assert transmissions[1] is existing
+
+
+def test_saved_movements_accept_database_dates_and_saved_strings(tmp_path, monkeypatch):
+    import json
+    from datetime import date
+    from types import SimpleNamespace
+
+    import app.static_site as static_site
+
+    monkeypatch.setattr(static_site, "OUTPUT_DIR", tmp_path)
+    (tmp_path / "data").mkdir()
+    saved = {"slug": "saved", "start_date": "2026-09-17"}
+    (tmp_path / "data/movements.json").write_text(json.dumps([saved]), encoding="utf-8")
+    existing = SimpleNamespace(slug="existing", start_date=date(2024, 1, 1))
+    movements = static_site.merge_saved_movements([existing])
+    assert [item.slug for item in movements] == ["saved", "existing"]
+    assert movements[1] is existing
