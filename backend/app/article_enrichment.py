@@ -9,7 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .config import BASE_DIR, settings
 from .database import SessionLocal, commit_with_retry, database_write_lock
@@ -265,10 +265,11 @@ async def save_generated(candidate_id: str, generated: dict) -> None:
             await session.commit()
 
 
-async def enrich_stored(candidate_id: str, ollama: httpx.AsyncClient, model: str) -> dict:
+async def enrich_stored(candidate_id: str, ollama: httpx.AsyncClient, model: str, regenerate: bool = False) -> dict:
     async with SessionLocal() as session:
         record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
-        if not record or record.content_status not in {"fetched", "error"} or not record.content_text:
+        allowed_statuses = {"fetched", "error", "ready"} if regenerate else {"fetched", "error"}
+        if not record or record.content_status not in allowed_statuses or not record.content_text:
             return {"id": candidate_id, "status": "not_stored"}
         title = record.title_original or record.url or candidate_id
         text = record.content_text
@@ -385,12 +386,15 @@ async def main() -> None:
     parser.add_argument("--model", default="gemma3:12b")
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--stored-only", action="store_true")
+    parser.add_argument("--retry-short-analysis", action="store_true")
     parser.add_argument("--batch-size", type=int, default=1, choices=range(1, 9))
     parser.add_argument("--region", choices=("all", "europe"), default="all")
     parser.add_argument("--country", help="按事件国家代码处理，例如 FR")
     args = parser.parse_args()
     if args.stored_only and args.batch_size != 1:
         parser.error("--stored-only使用逐篇生成，请保持--batch-size 1")
+    if args.retry_short_analysis and (args.stored_only or args.retry_failed):
+        parser.error("--retry-short-analysis不能与其他重试模式同时使用")
     async with SessionLocal() as session:
         statement = select(BulkCandidate.id).where(BulkCandidate.url.is_not(None)).order_by(BulkCandidate.seen_at.desc(), BulkCandidate.id)
         if args.region == "europe" or args.country:
@@ -399,7 +403,14 @@ async def main() -> None:
                 statement = statement.where(EventCandidate.country_code != "US")
             if args.country:
                 statement = statement.where(EventCandidate.country_code == args.country.upper())
-        if args.stored_only:
+        if args.retry_short_analysis:
+            statement = statement.join(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(
+                ArticleContent.content_status == "ready",
+                ArticleContent.generated_json.is_not(None),
+                ArticleContent.content_text.is_not(None),
+                func.length(func.json_extract(ArticleContent.generated_json, "$.analysis")) < 18,
+            ).order_by(ArticleContent.fetched_at, BulkCandidate.id)
+        elif args.stored_only:
             statement = statement.join(ArticleContent, ArticleContent.candidate_id == BulkCandidate.id).where(
                 ArticleContent.content_status.in_(["fetched", "error"]),
                 ArticleContent.generated_json.is_(None),
@@ -415,7 +426,9 @@ async def main() -> None:
         async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(900)) as ollama:
             async def run_one(candidate_id):
                 async with semaphore:
-                    if args.stored_only:
+                    if args.retry_short_analysis:
+                        result = await enrich_stored(candidate_id, ollama, args.model, regenerate=True)
+                    elif args.stored_only:
                         result = await enrich_stored(candidate_id, ollama, args.model)
                     else:
                         result = await enrich_one(candidate_id, client, ollama, args.model)
