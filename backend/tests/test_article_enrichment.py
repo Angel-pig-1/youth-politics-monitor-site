@@ -26,6 +26,30 @@ def test_parse_generated_json_preserves_actual_location():
     assert result["location_zh"] == "乌干达坎帕拉"
 
 
+def test_youth_classification_requires_youth_and_action_evidence():
+    from app.article_enrichment import validate_youth_classification
+
+    generated = {"title_zh": "政府宣布停火", "summary_zh": "政府宣布停火。", "analysis": "青年行动"}
+    result = validate_youth_classification(generated, "Government announces ceasefire", "The government announced a ceasefire after international talks.")
+    assert result["analysis"].startswith("非青年政治行动")
+
+
+def test_youth_classification_preserves_supported_student_action():
+    from app.article_enrichment import validate_youth_classification
+
+    generated = {"title_zh": "学生举行集会", "summary_zh": "学生举行集会。", "analysis": "青年行动"}
+    result = validate_youth_classification(generated, "Students hold rally", "Students organized a rally on campus.")
+    assert result["analysis"] == "青年行动"
+
+
+def test_youth_issue_is_not_mislabelled_as_non_youth():
+    from app.article_enrichment import validate_youth_classification
+
+    generated = {"title_zh": "学生领奖", "summary_zh": "学生获得工程奖。", "analysis": "青年行动"}
+    result = validate_youth_classification(generated, "Student receives award", "A student received an engineering award.")
+    assert result["analysis"].startswith("青年议题")
+
+
 def test_parse_generated_batch_validates_ids_and_content():
     from app.article_enrichment import parse_generated_batch
 
@@ -61,7 +85,7 @@ async def test_identical_article_reuses_generated_content(client):
     async def run_test():
         html = '<html><head><title>Shared student report</title></head><body><p>Students organized a detailed political action on campus and presented their demands to university administrators during a public meeting.</p><p>Participants explained their organizing plans, discussed youth participation and described the next steps for their campaign in the coming weeks.</p></body></html>'
         extracted = extract_article(html)
-        generated = {"title_zh": "学生向校方提出行动诉求", "summary_zh": "学生在校园会议提出诉求。", "analysis": "属于青年校园行动资料。"}
+        generated = {"title_zh": "学生向校方提出行动诉求", "summary_zh": "学生在校园会议提出诉求。", "analysis": "青年行动。学生在校园会议向校方提出具体诉求。"}
         async with SessionLocal() as session:
             file = BulkFile(batch_time=datetime(2020, 1, 1, tzinfo=timezone.utc), url="https://example.org/reuse-test.gkg.zip")
             first = BulkCandidate(gkg_record_id="reuse-first", seen_at=datetime.now(timezone.utc), url="https://one.example/report", bulk_file=file)
@@ -78,7 +102,7 @@ async def test_identical_article_reuses_generated_content(client):
             async with httpx.AsyncClient(transport=transport) as article_client:
                 async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: (_ for _ in ()).throw(AssertionError("不应重复调用模型")))) as ollama:
                     result = await enrich_one(second_id, article_client, ollama, "test", defer_generation=True)
-            assert result["status"] == "ready"
+            assert result["status"] == "ready", result
             assert result["reused"] is True
             async with SessionLocal() as session:
                 record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == second_id))
@@ -95,6 +119,96 @@ async def test_identical_article_reuses_generated_content(client):
                 await session.commit()
 
     await run_test()
+
+
+@pytest.mark.asyncio
+async def test_stored_error_article_generates_without_refetch(monkeypatch):
+    import uuid
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete
+
+    from app.article_enrichment import enrich_stored
+    from app.database import SessionLocal
+    from app.models import ArticleContent, BulkCandidate, BulkFile
+
+    candidate_id = str(uuid.uuid4())
+    async with SessionLocal() as session:
+        file = BulkFile(batch_time=datetime.now(timezone.utc), url=f"https://example.org/{candidate_id}.zip")
+        candidate = BulkCandidate(id=candidate_id, gkg_record_id=candidate_id, seen_at=datetime.now(timezone.utc), url="https://example.org/stored", bulk_file=file)
+        session.add(candidate)
+        await session.flush()
+        session.add(ArticleContent(candidate_id=candidate_id, url=candidate.url, content_status="error", title_original="Students hold rally", content_text="Students organized a rally on campus and presented demands to university administrators."))
+        await session.commit()
+    generated = {"title_zh": "学生举行集会", "summary_zh": "学生在校园集会并提出诉求。", "analysis": "青年行动"}
+    saved = []
+
+    async def fake_generate(client, model, title, text):
+        assert "Students organized a rally" in text
+        return generated
+
+    async def fake_save(received_id, result):
+        saved.append((received_id, result))
+
+    monkeypatch.setattr("app.article_enrichment.generate_chinese", fake_generate)
+    monkeypatch.setattr("app.article_enrichment.save_generated", fake_save)
+    try:
+        result = await enrich_stored(candidate_id, None, "test")
+        assert result["status"] == "ready"
+        assert result["stored"] is True
+        assert saved == [(candidate_id, generated)]
+    finally:
+        async with SessionLocal() as session:
+            await session.execute(delete(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
+            await session.execute(delete(BulkCandidate).where(BulkCandidate.id == candidate_id))
+            await session.execute(delete(BulkFile).where(BulkFile.url == f"https://example.org/{candidate_id}.zip"))
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_stored_duplicate_reuses_chinese_without_model(monkeypatch):
+    import uuid
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete, select
+
+    from app.article_enrichment import enrich_stored
+    from app.database import SessionLocal
+    from app.models import ArticleContent, BulkCandidate, BulkFile
+
+    first_id = str(uuid.uuid4())
+    second_id = str(uuid.uuid4())
+    file_url = f"https://example.org/{first_id}.zip"
+    generated = {"title_zh": "学生举行集会", "summary_zh": "学生在校园集会并提出诉求。", "analysis": "青年行动。学生在校园集会并向校方提出诉求。"}
+    async with SessionLocal() as session:
+        file = BulkFile(batch_time=datetime.now(timezone.utc), url=file_url)
+        first = BulkCandidate(id=first_id, gkg_record_id=first_id, seen_at=datetime.now(timezone.utc), url="https://example.org/first", bulk_file=file)
+        second = BulkCandidate(id=second_id, gkg_record_id=second_id, seen_at=datetime.now(timezone.utc), url="https://example.org/second", bulk_file=file)
+        session.add_all([first, second])
+        await session.flush()
+        session.add_all([
+            ArticleContent(candidate_id=first_id, url=first.url, content_status="ready", title_original="Shared student rally", content_text="Students organized a rally on campus and presented demands to university administrators.", generated_json=generated),
+            ArticleContent(candidate_id=second_id, url=second.url, content_status="fetched", title_original="Shared student rally", content_text="Students organized a rally on campus and presented demands to university administrators."),
+        ])
+        await session.commit()
+
+    async def unexpected_generation(*args):
+        raise AssertionError("同文资料不应重复调用模型")
+
+    monkeypatch.setattr("app.article_enrichment.generate_chinese", unexpected_generation)
+    try:
+        result = await enrich_stored(second_id, None, "test")
+        assert result["status"] == "ready"
+        assert result["reused"] is True
+        async with SessionLocal() as session:
+            record = await session.scalar(select(ArticleContent).where(ArticleContent.candidate_id == second_id))
+            assert record.generated_json == generated
+    finally:
+        async with SessionLocal() as session:
+            await session.execute(delete(ArticleContent).where(ArticleContent.candidate_id.in_([first_id, second_id])))
+            await session.execute(delete(BulkCandidate).where(BulkCandidate.id.in_([first_id, second_id])))
+            await session.execute(delete(BulkFile).where(BulkFile.url == file_url))
+            await session.commit()
 
 
 @pytest.mark.asyncio
@@ -121,7 +235,7 @@ async def test_generate_chinese_requires_structured_fields(monkeypatch):
     from app.article_enrichment import generate_chinese
 
     captured = {}
-    response = '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动"}'
+    response = '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动。学生在巴黎游行并要求校方回应诉求。"}'
 
     async def fake_request(client, model, prompt, num_predict, schema=None):
         captured["schema"] = schema
@@ -172,3 +286,24 @@ async def test_fetch_url_does_not_retry_permanent_not_found():
         with pytest.raises(httpx.HTTPStatusError):
             await fetch_url(client, "https://example.org/missing")
     assert calls == 1
+
+
+def test_analysis_detail_rejects_category_only():
+    from app.article_enrichment import validate_analysis_detail
+
+    with pytest.raises(ValueError, match="研判过于笼统"):
+        validate_analysis_detail({"analysis": "青年行动"})
+    generated = {"analysis": "青年行动。学生在巴黎集会并要求校方回应诉求。"}
+    assert validate_analysis_detail(generated) == generated
+
+
+@pytest.mark.asyncio
+async def test_generate_chinese_rejects_category_only_analysis(monkeypatch):
+    from app.article_enrichment import generate_chinese
+
+    async def fake_request(client, model, prompt, num_predict, schema=None):
+        return '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动"}'
+
+    monkeypatch.setattr("app.article_enrichment.request_generation", fake_request)
+    with pytest.raises(ValueError, match="研判过于笼统"):
+        await generate_chinese(None, "test-model", "Student protest", "Students marched in Paris.")
