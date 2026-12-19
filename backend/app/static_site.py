@@ -18,6 +18,7 @@ from .risk_focus import get_risk_focus
 
 
 OUTPUT_DIR = BASE_DIR.parent / "docs"
+EVENT_ARCHIVE_URL = "https://github.com/Angel-pig-1/youth-politics-monitor-site/releases/download/data-snapshot/event-archive.csv"
 THEME_NAMES = {
     "climate": "气候行动",
     "cost_of_living": "劳工与生活成本",
@@ -279,7 +280,7 @@ def build_events(data: dict) -> None:
     years = sorted({event["date"][:4] for event in data["events"]}, reverse=True)
     year_options = "".join(f"<option>{year}</option>" for year in years)
     content = page_header("EVENT ARCHIVE / 事件档案", "美欧青年政治事件库", "汇集公开资料中的青年政治行动，按中文关键词、国家、议题和年份直接检索。")
-    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><label><span>具体日期</span><input type="date" name="date"></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="data/event-archive.csv" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js?v=20261219-5" defer></script>'''
+    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><label><span>具体日期</span><input type="date" name="date"></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="{EVENT_ARCHIVE_URL}" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js?v=20261219-5" defer></script>'''
     write_page("events.html", "事件数据库", content)
 
 
@@ -350,7 +351,7 @@ def build_methods(data: dict) -> None:
     sources = "".join(f'<a class="source-link" href="{e(source.url)}" target="_blank" rel="noreferrer"><span>{e(source.source_type)}</span><strong>{e(source.title)}</strong><small>{e(source.publisher)}</small></a>' for source in data["sources"])
     content = page_header("METHODOLOGY & PROVENANCE / 方法与溯源", "数据如何进入数据库", "公开概念口径、青年身份、传导证据和来源版本。")
     content += '<section class="method-intro"><div><span>核心年龄</span><strong>15—29</strong><p>国际指标保留来源原始年龄口径。</p></div><div><span>空间层级</span><strong>国家 / 城市 / 校园</strong><p>国家关联与具体发生地点分开保存。</p></div><div><span>数据管理</span><strong>统一检索</strong><p>事件记录统一展示，来源和状态随数据保存。</p></div></section><section class="method-section"><div class="method-title"><span>01</span><div><h2>青年身份判定</h2><p>Y1青年主导，Y2青年为主要参与者，Y3青年参与比例不明，Y4青年议题相关。</p></div></div></section><section class="method-section"><div class="method-title"><span>02</span><div><h2>传导证据分级</h2><p>E1时序线索，E2间接支持，E3直接行为证据，E4多方材料确认。</p></div></div></section>'
-    content += f'<section class="method-section"><div class="method-title"><span>03</span><div><h2>来源目录与版本</h2><p>当前共 {len(data["sources"])} 个来源。</p></div></div><div class="source-grid">{sources}</div></section><section class="download-section"><div><span>OPEN RESEARCH DATA</span><h2>获取事件数据</h2><p>包含日期、国家、中文标题、中文概要、议题、来源链接和状态字段。</p></div><a class="button button-primary" href="data/event-archive.csv" download>下载 event-archive.csv ↓</a></section>'
+    content += f'<section class="method-section"><div class="method-title"><span>03</span><div><h2>来源目录与版本</h2><p>当前共 {len(data["sources"])} 个来源。</p></div></div><div class="source-grid">{sources}</div></section><section class="download-section"><div><span>OPEN RESEARCH DATA</span><h2>获取事件数据</h2><p>包含日期、国家、中文标题、中文概要、议题、来源链接和状态字段。</p></div><a class="button button-primary" href="{EVENT_ARCHIVE_URL}" download>下载 event-archive.csv ↓</a></section>'
     write_page("methods.html", "数据说明", content)
 
 
