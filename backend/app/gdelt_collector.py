@@ -271,14 +271,14 @@ class GdeltCollector:
             except RateLimitExceeded as error:
                 await self.session.rollback()
                 failures.append(country)
-                print(json.dumps({"country": country, "error": str(error)}, ensure_ascii=False), flush=True)
+                print(json.dumps({"country": country, "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
             except RequestBudgetExceeded:
                 await self.session.rollback()
                 raise
             except Exception as error:
                 await self.session.rollback()
                 failures.append(country)
-                print(json.dumps({"country": country, "error": str(error)}, ensure_ascii=False), flush=True)
+                print(json.dumps({"country": country, "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
                 try:
                     run = await self.get_run(country, theme, start, end)
                     run.status = "error"
