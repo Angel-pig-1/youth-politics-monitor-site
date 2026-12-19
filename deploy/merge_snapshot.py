@@ -35,13 +35,13 @@ def merge(snapshot: Path, local: Path, output: Path) -> dict:
         connection.execute("INSERT OR REPLACE INTO organizations SELECT * FROM local.organizations")
         connection.execute("INSERT OR REPLACE INTO movements SELECT * FROM local.movements")
         connection.execute("INSERT OR REPLACE INTO transmissions SELECT * FROM local.transmissions")
-        connection.execute("INSERT OR REPLACE INTO collection_runs SELECT * FROM local.collection_runs WHERE source IN ('gdelt_doc_2', 'web_direct')")
+        connection.execute("INSERT OR REPLACE INTO collection_runs SELECT * FROM local.collection_runs WHERE source IN ('gdelt_doc_2', 'web_direct', 'manual_research')")
         connection.execute("INSERT OR REPLACE INTO media_articles SELECT * FROM local.media_articles")
         connection.execute("INSERT OR REPLACE INTO media_article_contexts SELECT * FROM local.media_article_contexts")
         for table, key in (("bulk_candidates", "id"), ("event_candidates", "bulk_candidate_id")):
             fields = ["title_zh", "summary_zh", "analysis_text"]
             if table == "bulk_candidates":
-                fields.append("analyzed_at")
+                fields.extend(["analyzed_at", "relevance_level"])
             assignments = ", ".join(
                 f"{field} = (SELECT {field} FROM local.{table} source WHERE source.{key} = {table}.{key})"
                 for field in fields
