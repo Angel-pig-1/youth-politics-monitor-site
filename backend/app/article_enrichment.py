@@ -388,6 +388,35 @@ async def enrich_one(candidate_id: str, client: httpx.AsyncClient, ollama: httpx
             return {"id": candidate_id, "status": "error", "error": existing.error}
 
 
+async def generate_short_batch(articles: list[dict], ollama: httpx.AsyncClient, model: str) -> list[dict]:
+    if not articles:
+        return []
+    generated = {}
+    partial = {}
+    try:
+        async with asyncio.timeout(840):
+            generated = await generate_chinese_batch(ollama, model, articles)
+    except Exception as error:
+        partial = error.generated if isinstance(error, IncompleteBatchError) else {}
+    results = []
+    for article in articles:
+        try:
+            if article["id"] in generated:
+                content = generated[article["id"]]
+            elif article["id"] in partial:
+                content = validate_analysis_detail(validate_youth_classification(partial[article["id"]], article["title"], article["text"]))
+            else:
+                async with asyncio.timeout(600):
+                    content = await generate_chinese(ollama, model, article["title"], article["text"])
+            await save_generated(article["id"], content)
+            result = {"id": article["id"], "status": "ready", "title": content["title_zh"]}
+        except Exception as error:
+            result = {"id": article["id"], "status": "error", "error": str(error) or type(error).__name__}
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        results.append(result)
+    return results
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="原文提取与中文简述生成")
     parser.add_argument("--limit", type=int, default=20)
@@ -446,6 +475,11 @@ async def main() -> None:
 
             async def run_batch(candidate_ids):
                 async with semaphore:
+                    if args.retry_short_analysis:
+                        async with SessionLocal() as session:
+                            records = (await session.scalars(select(ArticleContent).where(ArticleContent.candidate_id.in_(candidate_ids)))).all()
+                        articles = [{"id": record.candidate_id, "title": record.title_original or record.url, "text": record.content_text} for record in records if record.content_text]
+                        return await generate_short_batch(articles, ollama, args.model)
                     fetched = await asyncio.gather(*(enrich_one(item, client, ollama, args.model, defer_generation=True) for item in candidate_ids))
                     for item in fetched:
                         print(json.dumps({key: value for key, value in item.items() if key != "text"}, ensure_ascii=False), flush=True)
