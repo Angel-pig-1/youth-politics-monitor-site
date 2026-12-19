@@ -243,7 +243,7 @@ class GdeltCollector:
 
     async def collect_window(self, country: str, theme: str, start: datetime, end: datetime, depth: int = 0) -> None:
         run = await self.get_run(country, theme, start, end)
-        if run.status == "truncated" or (run.status == "complete" and run.records_returned < 250):
+        if run.status in {"truncated", "no_result"} or (run.status == "complete" and run.records_returned < 250):
             return
         if run.status not in {"split", "saturated"}:
             payload = await self.request(run)
