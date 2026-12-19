@@ -32,6 +32,7 @@ def merge(snapshot: Path, local: Path, output: Path) -> dict:
             raise ValueError(f"远端快照缺少{missing}条本机正文对应候选记录")
         connection.execute("INSERT OR REPLACE INTO article_contents SELECT * FROM local.article_contents")
         connection.execute("INSERT OR REPLACE INTO sources SELECT * FROM local.sources")
+        connection.execute("INSERT OR REPLACE INTO organizations SELECT * FROM local.organizations")
         connection.execute("INSERT OR REPLACE INTO transmissions SELECT * FROM local.transmissions")
         connection.execute("INSERT OR REPLACE INTO collection_runs SELECT * FROM local.collection_runs WHERE source IN ('gdelt_doc_2', 'web_direct')")
         connection.execute("INSERT OR REPLACE INTO media_articles SELECT * FROM local.media_articles")
