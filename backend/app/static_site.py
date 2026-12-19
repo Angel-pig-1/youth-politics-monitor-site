@@ -89,6 +89,18 @@ def apply_media_enrichment(media: list, enrichment: dict) -> None:
             article.analysis_text = generated["analysis"]
 
 
+def merge_saved_transmissions(transmissions: list) -> list:
+    transmissions_path = OUTPUT_DIR / "data" / "transmissions.json"
+    if not transmissions_path.exists():
+        return transmissions
+    saved_transmissions = json.loads(transmissions_path.read_text(encoding="utf-8"))
+    by_slug = {item.slug: item for item in transmissions}
+    for saved in saved_transmissions:
+        saved = {**saved, "source": SimpleNamespace(**saved["source"])}
+        by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
+    return sorted(by_slug.values(), key=lambda item: str(item.target_date or ""), reverse=True)
+
+
 async def load_data() -> dict:
     async with SessionLocal() as session:
         event_rows = (await session.execute(
@@ -129,6 +141,7 @@ async def load_data() -> dict:
                 by_slug.setdefault(saved["slug"], SimpleNamespace(**saved))
             movements = sorted(by_slug.values(), key=lambda item: item.start_date or "", reverse=True)
         transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
+        transmissions = merge_saved_transmissions(transmissions)
         sources = (await session.scalars(select(Source).order_by(Source.published_at.desc().nullslast()))).all()
         files_count = await session.scalar(select(func.count(BulkFile.id))) or 0
         files_complete = await session.scalar(select(func.count(BulkFile.id)).where(BulkFile.status == "complete")) or 0
@@ -158,6 +171,23 @@ async def load_data() -> dict:
             "coverage_rows": coverage_rows, "coverage_records": coverage_records, "country_counts": country_counts, "risk": risk,
             "enrichment": enrichment,
         }
+
+
+async def load_media_data() -> dict:
+    async with SessionLocal() as session:
+        countries = (await session.scalars(select(Country).order_by(Country.in_eu.desc(), Country.name_en))).all()
+        media = (await session.scalars(select(MediaArticle).options(selectinload(MediaArticle.contexts)).order_by(MediaArticle.seen_at.desc()))).all()
+        media_enrichment_path = OUTPUT_DIR / "data" / "media-enrichment.json"
+        if media_enrichment_path.exists():
+            media_enrichment = json.loads(media_enrichment_path.read_text(encoding="utf-8"))
+            apply_media_enrichment(media, media_enrichment)
+        return {"countries": countries, "media": media}
+
+
+async def load_network_data() -> dict:
+    async with SessionLocal() as session:
+        transmissions = (await session.scalars(select(Transmission).options(selectinload(Transmission.source)).order_by(Transmission.target_date.desc()))).all()
+        return {"transmissions": merge_saved_transmissions(transmissions)}
 
 
 def write_data(data: dict) -> None:

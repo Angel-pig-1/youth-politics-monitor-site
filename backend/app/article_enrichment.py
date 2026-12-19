@@ -167,7 +167,13 @@ async def generate_chinese(client: httpx.AsyncClient, model: str, title: str, te
 原始标题：{title}
 原始正文：{text[:12000]}
 """
-    return parse_generated_json(await request_generation(client, model, prompt, 600))
+    schema = {
+        "type": "object",
+        "properties": {key: {"type": "string"} for key in ("title_zh", "summary_zh", "location_zh", "analysis")},
+        "required": ["title_zh", "summary_zh", "location_zh", "analysis"],
+        "additionalProperties": False,
+    }
+    return parse_generated_json(await request_generation(client, model, prompt, 600, schema=schema))
 
 
 async def generate_chinese_batch(client: httpx.AsyncClient, model: str, articles: list[dict]) -> dict[str, dict]:

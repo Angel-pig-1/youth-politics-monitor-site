@@ -21,6 +21,11 @@ def test_parse_generated_json_ignores_trailing_text():
     assert result["summary_zh"] == "概要"
 
 
+def test_parse_generated_json_preserves_actual_location():
+    result = parse_generated_json('{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"乌干达坎帕拉","analysis":"青年行动"}')
+    assert result["location_zh"] == "乌干达坎帕拉"
+
+
 def test_parse_generated_batch_validates_ids_and_content():
     from app.article_enrichment import parse_generated_batch
 
@@ -109,3 +114,61 @@ async def test_request_generation_uses_structured_schema():
     assert result == "[]"
     assert captured["format"] == {"type": "array"}
     assert captured["options"]["temperature"] == 0.1
+
+
+@pytest.mark.asyncio
+async def test_generate_chinese_requires_structured_fields(monkeypatch):
+    from app.article_enrichment import generate_chinese
+
+    captured = {}
+    response = '{"title_zh":"学生行动","summary_zh":"学生提出诉求。","location_zh":"法国巴黎","analysis":"青年行动"}'
+
+    async def fake_request(client, model, prompt, num_predict, schema=None):
+        captured["schema"] = schema
+        return response
+
+    monkeypatch.setattr("app.article_enrichment.request_generation", fake_request)
+    result = await generate_chinese(None, "test-model", "Student protest", "Students marched in Paris.")
+    assert result["location_zh"] == "法国巴黎"
+    assert captured["schema"]["type"] == "object"
+    assert set(captured["schema"]["required"]) == {"title_zh", "summary_zh", "location_zh", "analysis"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_retries_transient_server_errors(monkeypatch):
+    import httpx
+    from app.article_enrichment import fetch_url
+
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(500) if calls == 1 else httpx.Response(200, content=b"article")
+
+    async def no_sleep(delay):
+        pass
+
+    monkeypatch.setattr("app.article_enrichment.asyncio.sleep", no_sleep)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await fetch_url(client, "https://example.org/report")
+    assert result["raw"] == b"article"
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_url_does_not_retry_permanent_not_found():
+    import httpx
+    from app.article_enrichment import fetch_url
+
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await fetch_url(client, "https://example.org/missing")
+    assert calls == 1

@@ -6,9 +6,9 @@ from collections import Counter
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import case, select
 
-from .article_enrichment import IncompleteBatchError, extract_article, fetch_url, generate_chinese, generate_chinese_batch
+from .article_enrichment import extract_article, fetch_url, generate_chinese
 from .config import settings
 from .database import SessionLocal
 from .models import MediaArticle, MediaArticleContext, utc_now
@@ -71,13 +71,18 @@ async def main() -> None:
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--country", help="按新闻关联国家代码处理，例如 AD")
     parser.add_argument("--model", default="gemma3:12b")
-    parser.add_argument("--batch-size", type=int, default=5, choices=range(1, 9))
+    parser.add_argument("--batch-size", type=int, default=8, choices=range(1, 9))
     parser.add_argument("--concurrency", type=int, default=4, choices=range(1, 5))
+    parser.add_argument("--model-concurrency", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--retry-all", action="store_true")
     parser.add_argument("--retry-unavailable", action="store_true")
+    parser.add_argument("--relevant-only", action="store_true")
     args = parser.parse_args()
     async with SessionLocal() as session:
-        statement = select(MediaArticle.id).order_by(MediaArticle.seen_at.desc(), MediaArticle.id)
+        statement = select(MediaArticle.id).order_by(
+            case((MediaArticle.relevance_level.in_(["高", "中"]), 0), else_=1),
+            MediaArticle.seen_at.desc(), MediaArticle.id,
+        )
         if args.country:
             statement = statement.join(MediaArticleContext, MediaArticleContext.article_id == MediaArticle.id).where(MediaArticleContext.country_code == args.country.upper())
         if args.retry_unavailable and not args.retry_all:
@@ -87,8 +92,11 @@ async def main() -> None:
                 MediaArticle.summary_zh.like("%原文：%"),
                 (MediaArticle.relevance_level.is_(None)) | (MediaArticle.relevance_level != "source_unavailable"),
             )
+        if args.relevant_only:
+            statement = statement.where(MediaArticle.relevance_level.in_(["高", "中"]))
         ids = list(dict.fromkeys((await session.scalars(statement.limit(args.limit))).all()))
     fetch_semaphore = asyncio.Semaphore(args.concurrency)
+    generation_semaphore = asyncio.Semaphore(args.model_concurrency)
     async with httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(60), headers={"User-Agent": "Mozilla/5.0 YouthPoliticsMonitor/1.0"}) as client:
         async with httpx.AsyncClient(base_url="http://127.0.0.1:11434", timeout=httpx.Timeout(900)) as ollama:
             async def fetch_one(article_id):
@@ -105,30 +113,19 @@ async def main() -> None:
                 articles = [item for item in fetched if item["status"] == "fetched"]
                 if not articles:
                     continue
-                try:
-                    async with asyncio.timeout(840):
-                        generated = await generate_chinese_batch(ollama, args.model, articles)
-                    for article in articles:
-                        await save_media_generated(article["id"], generated[article["id"]])
-                        result = {"id": article["id"], "status": "ready", "title": generated[article["id"]]["title_zh"]}
-                        results.append(result)
-                        print(json.dumps(result, ensure_ascii=False), flush=True)
-                except Exception as error:
-                    print(json.dumps({"ids": [item["id"] for item in articles], "status": "batch_error", "error": str(error) or type(error).__name__}, ensure_ascii=False), flush=True)
-                    partial = error.generated if isinstance(error, IncompleteBatchError) else {}
-                    for article in articles:
+                async def generate_one(article):
+                    async with generation_semaphore:
                         try:
-                            if article["id"] in partial:
-                                generated = partial[article["id"]]
-                            else:
-                                async with asyncio.timeout(600):
-                                    generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
+                            async with asyncio.timeout(600):
+                                generated = await generate_chinese(ollama, args.model, article["title"], article["text"])
                             await save_media_generated(article["id"], generated)
                             result = {"id": article["id"], "status": "ready", "title": generated["title_zh"]}
-                        except Exception as fallback_error:
-                            result = {"id": article["id"], "status": "error", "error": str(fallback_error) or type(fallback_error).__name__}
+                        except Exception as error:
+                            result = {"id": article["id"], "status": "error", "error": str(error) or type(error).__name__}
                         results.append(result)
                         print(json.dumps(result, ensure_ascii=False), flush=True)
+
+                await asyncio.gather(*(generate_one(article) for article in articles))
     unique_results = {item["id"]: item for item in results}
     print(json.dumps({"processed": len(ids), "statuses": dict(Counter(item["status"] for item in unique_results.values()))}, ensure_ascii=False), flush=True)
 
