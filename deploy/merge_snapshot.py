@@ -63,6 +63,22 @@ def merge(snapshot: Path, local: Path, output: Path) -> dict:
     return result
 
 
+def apply_merged(local: Path, output: Path) -> Path:
+    backup = local.with_suffix(".before-merge.db")
+    with sqlite3.connect(local) as source, sqlite3.connect(backup) as target:
+        source.backup(target)
+    temporary = local.with_suffix(".apply.tmp.db")
+    shutil.copyfile(output, temporary)
+    os.replace(temporary, local)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(local) + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
+    if integrity(local) != "ok":
+        raise RuntimeError("切换后的工作库完整性校验失败")
+    return backup
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="合并最新历史快照并保留本机中文成稿")
     parser.add_argument("--snapshot", type=Path, default=SNAPSHOT)
@@ -72,11 +88,7 @@ def main() -> None:
     args = parser.parse_args()
     result = merge(args.snapshot, args.local, args.output)
     if args.apply:
-        backup = args.local.with_suffix(".before-merge.db")
-        shutil.copyfile(args.local, backup)
-        temporary = args.local.with_suffix(".apply.tmp.db")
-        shutil.copyfile(args.output, temporary)
-        os.replace(temporary, args.local)
+        backup = apply_merged(args.local, args.output)
         result["backup"] = str(backup)
         result["applied"] = True
     print(json.dumps(result, ensure_ascii=False))
