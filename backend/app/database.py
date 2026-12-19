@@ -1,7 +1,9 @@
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from .base import Base
 from .config import settings
@@ -23,6 +25,18 @@ if settings.database_url.startswith("sqlite"):
         cursor.fetchall()
         cursor.execute("PRAGMA busy_timeout=30000")
         cursor.close()
+
+
+async def commit_with_retry(session: AsyncSession, attempts: int = 6) -> None:
+    for attempt in range(attempts):
+        try:
+            await session.commit()
+            return
+        except OperationalError as error:
+            await session.rollback()
+            if "database is locked" not in str(error).lower() or attempt == attempts - 1:
+                raise
+            await asyncio.sleep(0.25 * (2 ** attempt))
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
