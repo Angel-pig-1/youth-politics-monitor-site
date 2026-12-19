@@ -307,3 +307,46 @@ async def test_generate_chinese_rejects_category_only_analysis(monkeypatch):
     monkeypatch.setattr("app.article_enrichment.request_generation", fake_request)
     with pytest.raises(ValueError, match="研判过于笼统"):
         await generate_chinese(None, "test-model", "Student protest", "Students marched in Paris.")
+
+
+@pytest.mark.asyncio
+async def test_ready_short_analysis_can_be_regenerated(monkeypatch):
+    import uuid
+    from datetime import datetime, timezone
+
+    from sqlalchemy import delete
+
+    from app.article_enrichment import enrich_stored
+    from app.database import SessionLocal
+    from app.models import ArticleContent, BulkCandidate, BulkFile
+
+    candidate_id = str(uuid.uuid4())
+    file_url = f"https://example.org/{candidate_id}.zip"
+    short = {"title_zh": "学生集会", "summary_zh": "学生在校园集会。", "analysis": "青年行动"}
+    improved = {"title_zh": "学生集会", "summary_zh": "学生在校园集会。", "analysis": "青年行动。学生在校园集会并要求增加教育经费。"}
+    async with SessionLocal() as session:
+        file = BulkFile(batch_time=datetime.now(timezone.utc), url=file_url)
+        candidate = BulkCandidate(id=candidate_id, gkg_record_id=candidate_id, seen_at=datetime.now(timezone.utc), url="https://example.org/stored-ready", bulk_file=file)
+        session.add(candidate)
+        await session.flush()
+        session.add(ArticleContent(candidate_id=candidate_id, url=candidate.url, content_status="ready", title_original="Students hold rally", content_text="Students organized a rally on campus and presented demands to university administrators.", generated_json=short))
+        await session.commit()
+
+    async def fake_generate(client, model, title, text):
+        return improved
+
+    async def fake_save(received_id, result):
+        assert received_id == candidate_id
+        assert result == improved
+
+    monkeypatch.setattr("app.article_enrichment.generate_chinese", fake_generate)
+    monkeypatch.setattr("app.article_enrichment.save_generated", fake_save)
+    try:
+        assert (await enrich_stored(candidate_id, None, "test"))["status"] == "not_stored"
+        assert (await enrich_stored(candidate_id, None, "test", regenerate=True))["status"] == "ready"
+    finally:
+        async with SessionLocal() as session:
+            await session.execute(delete(ArticleContent).where(ArticleContent.candidate_id == candidate_id))
+            await session.execute(delete(BulkCandidate).where(BulkCandidate.id == candidate_id))
+            await session.execute(delete(BulkFile).where(BulkFile.url == file_url))
+            await session.commit()
