@@ -6,6 +6,7 @@ const eventPagination = document.querySelector("#event-pagination");
 const eventExport = document.querySelector("#event-export");
 let eventRecords = [];
 let filteredEvents = [];
+let filteredSourceCount = 0;
 let currentEventPage = 1;
 const eventPageSize = 20;
 
@@ -27,10 +28,18 @@ function eventFilters() {
 function filterEventRecords() {
   const filters = eventFilters();
   const q = filters.q.trim().toLocaleLowerCase();
-  filteredEvents = eventRecords.filter((event) => {
+  const matched = eventRecords.filter((event) => {
     const text = `${event.title} ${event.summary} ${event.source} ${event.country_name}`.toLocaleLowerCase();
     return (!q || text.includes(q)) && (!filters.country || event.countries.includes(filters.country)) && (!filters.issue || event.issues.includes(filters.issue)) && (!filters.year || event.date.startsWith(filters.year)) && (!filters.date || event.date === filters.date);
   });
+  filteredSourceCount = matched.length;
+  const groups = new Map();
+  for (const event of matched) {
+    const key = `${event.title}\n${event.summary}`;
+    if (!groups.has(key)) groups.set(key, {...event, members: [event]});
+    else groups.get(key).members.push(event);
+  }
+  filteredEvents = Array.from(groups.values());
   currentEventPage = 1;
   const search = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
   history.replaceState(null, "", `${location.pathname}${search.size ? `?${search}` : ""}`);
@@ -45,7 +54,7 @@ function csvEventCell(value) {
 
 function exportFilteredEvents() {
   const header = ["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "source_url"];
-  const rows = filteredEvents.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]);
+  const rows = filteredEvents.flatMap((group) => group.members.map((event) => [event.date, event.country, event.country_name, event.title, event.summary, event.issues.join("|"), event.source]));
   const content = "\ufeff" + [header, ...rows].map((row) => row.map(csvEventCell).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([content], {type:"text/csv;charset=utf-8"}));
   const link = document.createElement("a");
@@ -60,11 +69,11 @@ function renderEvents() {
   currentEventPage = Math.min(currentEventPage, pages);
   const start = (currentEventPage - 1) * eventPageSize;
   const items = filteredEvents.slice(start, start + eventPageSize);
-  eventTotal.textContent = filteredEvents.length.toLocaleString("zh-CN");
+  eventTotal.textContent = filteredSourceCount.toLocaleString("zh-CN");
   eventPage.textContent = `第 ${currentEventPage} / ${pages} 页 · 原文简述 ${eventRecords.filter((event) => event.enriched).length.toLocaleString("zh-CN")}`;
   eventList.innerHTML = items.length ? items.map((event) => {
     const source = safeEventUrl(event.source);
-    return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><strong>公开资料</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
+    return `<article><div class="candidate-event-meta"><span>${escapeEventHtml(event.date.replaceAll("-", "."))}</span><span>${escapeEventHtml(event.issues.join(" · "))}</span><span>${escapeEventHtml(event.location || `${event.country_name}关联`)}</span><strong>${event.members.length > 1 ? `公开资料 · 同文${event.members.length}源` : "公开资料"}</strong></div><a href="${source}" target="_blank" rel="noreferrer" class="article-title">${escapeEventHtml(event.title)}</a><p>${escapeEventHtml(event.summary)}</p><div class="candidate-analysis"><strong>自动研判</strong><p>${escapeEventHtml(event.analysis)}</p></div><a href="${source}" target="_blank" rel="noreferrer" class="text-link">查看原始资料 →</a></article>`;
   }).join("") : '<div class="empty-state"><h2>当前条件下没有记录</h2></div>';
   eventPagination.innerHTML = `${currentEventPage > 1 ? '<button class="button button-light" data-page="previous">← 上一页</button>' : ""}<span>${currentEventPage} / ${pages}</span>${currentEventPage < pages ? '<button class="button button-light" data-page="next">下一页 →</button>' : ""}`;
 }
@@ -85,17 +94,31 @@ for (const [key, value] of initialEventParams) {
   if (field) field.value = value;
 }
 
-fetch("data/events.json.gz", {cache:"no-cache"}).then((response) => {
-  if (!response.ok) throw new Error("event data unavailable");
-  if ("DecompressionStream" in window) {
+function loadEventJson(path) {
+  return fetch(`${path}.gz`, {cache:"no-cache"}).then((response) => {
+    if (!response.ok || !("DecompressionStream" in window)) throw new Error("gzip unavailable");
     return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
-  }
-  return fetch("data/events.json", {cache:"no-cache"}).then((fallback) => fallback.json());
-}).then((records) => {
+  }).catch(() => fetch(`${path}.json`, {cache:"no-cache"}).then((response) => {
+    if (!response.ok) throw new Error("event data unavailable");
+    return response.json();
+  }));
+}
+
+function loadEventRecords() {
+  return fetch("data/events-chunks.json", {cache:"no-cache"}).then((response) => {
+    if (!response.ok) throw new Error("event chunk index unavailable");
+    return response.json();
+  }).then((index) => Promise.all(index.chunks.map((chunk) => loadEventJson(`data/events/chunks/${chunk}`))).then((chunks) => chunks.flat()))
+    .catch(() => fetch("data/events-index.json", {cache:"no-cache"}).then((response) => response.json())
+      .then((index) => Promise.all(index.years.map((year) => loadEventJson(`data/events/${year}`))).then((chunks) => chunks.flat()))
+      .catch(() => loadEventJson("data/events")));
+}
+
+loadEventRecords().then((records) => {
   return fetch("data/enrichment.json", {cache:"no-cache"}).then((response) => response.ok ? response.json() : {}).catch(() => ({})).then((overrides) => {
     eventRecords = records.map((event) => {
       const original = overrides[event.id];
-      return original ? {...event, title:original.title_zh, summary:original.summary_zh, analysis:original.analysis, enriched:true} : event;
+      return original ? {...event, title:original.title_zh, summary:original.summary_zh, analysis:original.analysis, location:original.location_zh || `${event.country_name}关联`, enriched:true} : event;
     });
     filterEventRecords();
   });
