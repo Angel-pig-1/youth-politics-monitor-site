@@ -1,4 +1,5 @@
 import base64
+import csv
 import gzip
 import json
 import re
@@ -65,6 +66,26 @@ def publish_document(data_path: str, local: dict, label: str) -> dict:
                 raise
             time.sleep(2 ** attempt)
     return {"published": len(merged), "previous": len(remote), "added": len(merged) - len(remote), "changed": changed, "commit": commit}
+
+
+def publish_event_archive() -> dict:
+    events_raw = subprocess.check_output(["curl", "-fsSL", "--retry", "2", "--max-time", "120", "https://angel-pig-1.github.io/youth-politics-monitor-site/data/events.json.gz"])
+    events = json.loads(gzip.decompress(events_raw))
+    enrichment = json.loads((ROOT / DATA_PATH).read_text())
+    for event in events:
+        generated = enrichment.get(event["id"])
+        if generated:
+            event.update({"title": generated["title_zh"], "summary": generated["summary_zh"], "analysis": generated["analysis"]})
+    data_path = "docs/data/event-archive.csv"
+    with (ROOT / data_path).open("w", encoding="utf-8-sig", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(["event_date", "country_code", "country_name", "title_zh", "summary_zh", "issues", "event_type", "source_url"])
+        for event in events:
+            writer.writerow([event["date"], event["country"], event["country_name"], event["title"], event["summary"], "|".join(event["issues"]), "公开资料", event["source"]])
+    current = json.loads(run_with_retries(["gh", "api", f"repos/{REPO}/contents/{data_path}"]).stdout)
+    payload = {"message": "Update full CSV with original Chinese summaries", "content": base64.b64encode((ROOT / data_path).read_bytes()).decode(), "sha": current["sha"], "branch": "main"}
+    result = run(["gh", "api", "--method", "PUT", f"repos/{REPO}/contents/{data_path}", "--input", "-"], input=json.dumps(payload))
+    return {"events": len(events), "commit": json.loads(result.stdout)["commit"]["sha"]}
 
 
 def update_collection_media_total(media_page: str) -> dict:
@@ -134,7 +155,10 @@ def main() -> None:
         """).fetchall()
     local = {event_id: json.loads(generated) for event_id, generated in rows}
     media = {article_id: {"title_zh": title, "summary_zh": summary, "analysis": analysis} for article_id, title, summary, analysis in media_rows}
-    print(json.dumps(publish_document(DATA_PATH, local, ""), ensure_ascii=False))
+    event_result = publish_document(DATA_PATH, local, "")
+    if event_result["changed"]:
+        event_result["csv"] = publish_event_archive()
+    print(json.dumps(event_result, ensure_ascii=False))
     media_result = publish_document(MEDIA_DATA_PATH, media, "media")
     if media_result["changed"]:
         media_result["page"] = publish_media_page()
