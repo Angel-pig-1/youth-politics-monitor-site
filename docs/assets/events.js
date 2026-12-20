@@ -14,6 +14,12 @@ let eventLoadRequest = 0;
 const eventPageSize = 20;
 const eventJsonCache = new Map();
 
+function isEnrichedEvent(event) {
+  if (event.enriched) return true;
+  const summary = event.summary || "";
+  return summary.length > 10;
+}
+
 function escapeEventHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
 }
@@ -162,7 +168,7 @@ async function loadEventRecords() {
     const records = await loadEventJson(target.path);
     if (request !== eventLoadRequest) return;
     eventRecords = [...records];
-    enrichedEventCount = eventRecords.filter((event) => event.enriched).length;
+    enrichedEventCount = eventRecords.filter(isEnrichedEvent).length;
     filterEventRecords();
     return;
   }
@@ -170,13 +176,13 @@ async function loadEventRecords() {
   const latest = await loadEventJson(latestPath);
   if (request !== eventLoadRequest) return;
   eventRecords = Array.isArray(latest) ? [...latest] : [];
-  enrichedEventCount = eventRecords.filter((event) => event.enriched).length;
+  enrichedEventCount = eventRecords.filter(isEnrichedEvent).length;
   filterEventRecords();
   const remaining = eventManifest.chunks.filter((path) => path !== latestPath);
   const rest = await loadEventChunks(remaining, request);
   if (rest === null || request !== eventLoadRequest) return;
   eventRecords = eventRecords.concat(rest.records);
-  enrichedEventCount = eventRecords.filter((event) => event.enriched).length;
+  enrichedEventCount = eventRecords.filter(isEnrichedEvent).length;
   filterEventRecords();
   if (rest.failures > 0) {
     eventPage.textContent += ` · ${rest.failures} 个分块加载失败`;
