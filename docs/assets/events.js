@@ -137,7 +137,11 @@ function targetedEventPath(filters) {
   const year = filters.year || filters.date.slice(0, 4);
   const country = eventManifest.countries[filters.country];
   if (filters.country && !country) return {empty:true};
-  if (country && year) return {path:country.years[year], empty:!country.years[year]};
+  if (country && year) {
+    if (country.years[year]) return {path: country.years[year]};
+    if (country.all) return {path: country.all};
+    return {empty: true};
+  }
   if (country) return {path:country.all, empty:!country.all};
   if (year) return {path:eventManifest.years[year], empty:!eventManifest.years[year]};
   return {empty:false};
