@@ -34,7 +34,7 @@ DISPLAY_THEME_NAMES = {
 NAVIGATION = [
     ("index.html", "首页"), ("focus.html", "重点资料库"), ("events.html", "动态事件"),
     ("countries.html", "欧洲国家"), ("organizations.html", "组织网络"),
-    ("network.html", "传导分析"), ("collection.html", "采集运行"), ("calendar.html", "逐日日历"), ("methods.html", "数据说明"),
+    ("network.html", "传导分析"), ("calendar.html", "逐日日历"),
 ]
 
 
@@ -50,7 +50,7 @@ def write_page(filename: str, title: str, content: str, prefix: str = "") -> Non
     path = OUTPUT_DIR / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     navigation = "".join(f'<a href="{prefix}{href}">{label}</a>' for href, label in NAVIGATION)
-    document = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="美欧青年政治行动、组织网络、议题传播与政策回应数据平台"><title>{e(title)} · 美欧青年政治动态监测</title><link rel="stylesheet" href="{prefix}assets/site.css"></head><body><header class="site-header"><div class="header-inner"><a href="{prefix}index.html" class="brand"><span class="brand-mark"><img src="{prefix}assets/center-mark-line.png" alt="" width="48" height="48"></span><span><strong>美欧青年政治动态监测</strong><small>北京外国语大学</small></span></a><nav aria-label="主导航">{navigation}</nav><div class="header-edition">监测平台 · 2026</div></div></header><main class="site-main">{content}</main><footer class="site-footer"><div><strong>美欧青年政治动态监测</strong><span>YOUTH POLITICS MONITOR</span></div><p>北京外国语大学欧盟与区域发展研究中心</p></footer></body></html>'''
+    document = f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="美欧青年政治行动、组织网络、议题传播与政策回应数据平台"><title>{e(title)} · 美欧青年政治动态监测</title><link rel="stylesheet" href="{prefix}assets/site.css?v=20261220-cia"></head><body><header class="site-header"><div class="official-bar"><div><span>北京外国语大学欧盟与区域发展研究中心</span><span>公开资料 · 持续监测</span></div><nav aria-label="辅助导航"><a href="{prefix}collection.html">采集状态</a><a href="{prefix}methods.html">数据说明</a></nav></div><div class="header-inner"><a href="{prefix}index.html" class="brand"><span class="brand-mark"><img src="{prefix}assets/center-mark-line.png" alt="" width="48" height="48"></span><span><strong>美欧青年政治动态监测</strong><small>YOUTH POLITICS MONITOR</small></span></a><nav aria-label="主导航">{navigation}</nav><form class="header-search" action="{prefix}events.html" method="get"><input type="search" name="q" aria-label="检索事件" placeholder="检索事件"><button type="submit" aria-label="提交检索">检索</button></form></div></header><main class="site-main">{content}</main><footer class="site-footer"><div><strong>美欧青年政治动态监测</strong><span>YOUTH POLITICS MONITOR</span></div><p>北京外国语大学欧盟与区域发展研究中心</p></footer><script src="{prefix}assets/site.js?v=20261220-fix1" defer></script></body></html>'''
     path.write_text(document, encoding="utf-8")
 
 
@@ -59,7 +59,7 @@ def page_header(eyebrow: str, title: str, description: str) -> str:
 
 
 def stat_strip(items: list[tuple], class_name: str = "") -> str:
-    return f'<section class="stat-strip {class_name}">' + "".join(f'<a href="{e(href)}"><strong>{e(value)}</strong><span>{e(label)}</span></a>' for value, label, href in items) + '</section>'
+    return f'<section class="stat-strip {class_name}">' + "".join(f'<a href="{e(href)}"><strong>{e(f"{value:,}" if isinstance(value, int) else value)}</strong><span>{e(label)}</span></a>' for value, label, href in items) + '</section>'
 
 
 def risk_card(item: dict, prefix: str = "") -> str:
@@ -82,6 +82,7 @@ def apply_enrichment(events: list[dict], enrichment: dict) -> None:
                 "summary": generated["summary_zh"],
                 "analysis": generated["analysis"],
                 "location": generated.get("location_zh"),
+                "enriched": True,
             })
 
 
@@ -213,6 +214,37 @@ async def load_network_data() -> dict:
         return {"transmissions": merge_saved_transmissions(transmissions)}
 
 
+def write_fast_event_shards(events: list[dict], chunks: list[str]) -> None:
+    data_dir = OUTPUT_DIR / "data"
+    target_dir = data_dir / "events" / "by-country"
+    if target_dir.exists():
+        shutil.rmtree(target_dir)
+    manifest = {
+        "latest": "data/events/chunks/0000" if chunks else "data/events",
+        "chunks": [f"data/events/chunks/{name}" for name in chunks],
+        "countries": {},
+        "years": {},
+    }
+    grouped = {}
+    for event in events:
+        year = event["date"][:4]
+        manifest["years"][year] = f"data/events/{year}"
+        for code in event["countries"]:
+            grouped.setdefault((code, "all"), []).append(event)
+            grouped.setdefault((code, year), []).append(event)
+    for (code, year), records in grouped.items():
+        path = target_dir / code / f"{year}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode()
+        path.write_bytes(raw)
+        path.with_suffix(".json.gz").write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
+        public_path = f"data/events/by-country/{code}/{year}"
+        country = manifest["countries"].setdefault(code, {"all": f"data/events/by-country/{code}/all", "years": {}})
+        if year != "all":
+            country["years"][year] = public_path
+    (data_dir / "events-fast.json").write_text(json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+
 def write_data(data: dict) -> None:
     data_dir = OUTPUT_DIR / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -237,6 +269,7 @@ def write_data(data: dict) -> None:
         (chunks_dir / f"{name}.json.gz").write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
         chunks.append(name)
     (data_dir / "events-chunks.json").write_text(json.dumps({"chunks": chunks}, separators=(",", ":")), encoding="utf-8")
+    write_fast_event_shards(data["events"], chunks)
     (data_dir / "focus.json").write_text(json.dumps(data["risk"], ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if "movements" in data:
         movement_records = [{
@@ -259,8 +292,8 @@ def build_home(data: dict) -> None:
     events = data["events"]
     years = Counter(event["date"][:4] for event in events)
     issue_counts = Counter(issue for event in events for issue in event["issues"])
-    movements = "".join(f'<article><div><span>{e(movement.start_date)}</span></div><h3>{e(movement.name_zh)}</h3><small>{e(movement.name_original)}</small><p>{e(movement.summary)}</p></article>' for movement in data["movements"])
-    content = f'''<section class="hero"><div class="hero-copy"><div class="eyebrow">北京外国语大学欧盟与区域发展研究中心</div><h1>美欧青年政治动态监测</h1><p>持续跟踪美欧青年政治行动、组织网络、议题传播与政策回应，为欧洲研究和政策研判提供数据支撑。</p><div class="hero-actions"><a class="button button-primary" href="events.html">查看动态事件</a><a class="text-link" href="focus.html">重点资料库 →</a></div></div><div class="hero-index"><img class="center-emblem" src="assets/center-mark-line.png" alt="北京外国语大学欧盟与区域发展研究中心线稿标志" width="190" height="190"><div class="index-label">北京外国语大学欧盟与区域发展研究中心</div><dl><div><dt>核心年龄</dt><dd>15—29 岁</dd></div><div><dt>采集时段</dt><dd>{" · ".join(years)}</dd></div><div><dt>观察单元</dt><dd>事件 · 组织 · 关系</dd></div><div><dt>公开事件</dt><dd>{len(events):,} 条</dd></div></dl></div></section>{stat_strip([(len(events), '事件记录', 'events.html'), (len(data['organizations']), '组织与行动者', 'organizations.html'), (len(data['movements']), '运动与动员波次', 'index.html#movements'), (len(data['transmissions']), '传导与联动关系', 'network.html'), (51, '欧洲国家档案', 'countries.html')], 'home-stats')}<section class="dashboard-grid"><div class="panel"><div class="section-heading"><div><span>01 / CHRONOLOGY</span><h2>事件变化</h2></div></div><div class="bar-list">{bar_rows(years, 5)}</div></div><div class="panel"><div class="section-heading"><div><span>02 / ISSUES</span><h2>主要议题</h2></div></div><div class="bar-list">{bar_rows(issue_counts, 5)}</div></div></section><section class="research-callout"><span class="callout-number">6 + 6</span><div><div class="eyebrow">PRIORITY ARCHIVE</div><h2>重点国家风险研判</h2></div><p>按已发生风险与潜在风险分类，集中展示判断依据和国家事件。</p><a class="button button-light" href="focus.html">进入重点资料库</a></section><section id="movements" class="panel" style="margin-top:22px"><div class="section-heading"><div><span>03 / MOVEMENTS</span><h2>重点运动</h2></div></div><div class="movement-list">{movements}</div></section>'''
+    movements = "".join(f'<article><div><span>{e(movement.start_date)}</span></div><h3>{e(movement.name_zh)}</h3><small>{e(movement.name_original)}</small><p>{e(movement.summary)}</p></article>' for movement in data["movements"][:6])
+    content = f'''<section class="hero"><figure class="hero-media"><img src="assets/europe-youth-climate-venice.jpg" alt="意大利威尼斯青年参加全球气候行动" width="1800" height="900" fetchpriority="high"><figcaption>意大利威尼斯 · 全球气候行动</figcaption></figure><div class="hero-copy"><div class="eyebrow">北京外国语大学欧盟与区域发展研究中心</div><h1>美欧青年政治动态监测</h1><p>持续跟踪美欧青年政治行动、组织网络、议题传播与政策回应</p><div class="hero-actions"><a class="button button-primary" href="events.html">查看动态事件</a><a class="text-link" href="focus.html">进入重点资料库 →</a></div></div></section><section class="hero-index"><div class="index-label">监测范围</div><dl><div><dt>核心年龄</dt><dd>15—29 岁</dd></div><div><dt>采集时段</dt><dd>2010年至今</dd></div><div><dt>观察单元</dt><dd>事件 · 组织 · 关系</dd></div><div><dt>公开事件</dt><dd>{len(events):,} 条</dd></div></dl></section><section class="mission-section"><div class="mission-title"><span>RESEARCH MISSION</span><h2>看见青年行动<br>理解传导路径</h2></div><div class="mission-copy"><p>汇集美欧青年政治行动、组织网络和政策回应，以逐国档案与逐日记录支撑态势研判。</p><a class="button button-gold" href="methods.html">了解研究方法</a></div></section>{stat_strip([(len(events), '事件记录', 'events.html'), (len(data['organizations']), '组织与行动者', 'organizations.html'), (len(data['movements']), '运动与动员波次', 'index.html#movements'), (len(data['transmissions']), '传导与联动关系', 'network.html'), (51, '欧洲国家档案', 'countries.html')], 'home-stats')}<section class="dashboard-grid"><div class="panel"><div class="section-heading"><div><span>01 / CHRONOLOGY</span><h2>事件变化</h2></div></div><div class="bar-list">{bar_rows(years, 5)}</div></div><div class="panel"><div class="section-heading"><div><span>02 / ISSUES</span><h2>主要议题</h2></div></div><div class="bar-list">{bar_rows(issue_counts, 5)}</div></div></section><section class="feature-split"><div class="feature-visual"><img src="assets/center-mark-line.png" alt="北京外国语大学欧盟与区域发展研究中心线稿标志" width="160" height="160"><strong>{data['risk']['total']}</strong><span>重点国家持续跟踪</span></div><div class="feature-copy"><span>PRIORITY ARCHIVE</span><h2>重点国家风险研判</h2><p>按已发生风险与潜在风险分类，集中展示判断依据、就业压力和国家事件。</p><a class="button button-gold" href="focus.html">进入重点资料库</a></div></section><section id="movements" class="panel movements-panel"><div class="section-heading"><div><span>03 / MOVEMENTS</span><h2>重点运动</h2></div><a href="events.html">查看动态事件 →</a></div><div class="movement-list">{movements}</div></section>'''
     write_page("index.html", "首页", content)
 
 
@@ -280,7 +313,7 @@ def build_events(data: dict) -> None:
     years = sorted({event["date"][:4] for event in data["events"]}, reverse=True)
     year_options = "".join(f"<option>{year}</option>" for year in years)
     content = page_header("EVENT ARCHIVE / 事件档案", "美欧青年政治事件库", "汇集公开资料中的青年政治行动，按中文关键词、国家、议题和年份直接检索。")
-    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><label><span>具体日期</span><input type="date" name="date"></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="{EVENT_ARCHIVE_URL}" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js?v=20261219-5" defer></script>'''
+    content += f'''<form id="event-filters" class="filter-panel event-archive-filter"><label class="search-field"><span>关键词</span><input name="q" placeholder="输入中文标题或来源"></label><label><span>国家</span><select name="country"><option value="">全部国家</option>{country_options}</select></label><label><span>议题</span><select name="issue"><option value="">全部议题</option>{issue_options}</select></label><label><span>年份</span><select name="year"><option value="">全部年份</option>{year_options}</select></label><label><span>具体日期</span><input type="date" name="date"></label><div class="filter-actions"><button class="button button-primary" type="submit">检索事件</button><a class="text-link" href="events.html">重置</a></div></form><div class="result-toolbar"><p>事件记录 <strong id="event-total">读取中</strong> 条<span id="event-page"></span></p><a id="event-export" href="{EVENT_ARCHIVE_URL}" class="download-link" download>导出 CSV ↓</a></div><div id="event-list" class="candidate-event-list"><div class="loading-state"><span class="loading-line"></span><p>正在读取事件数据库</p></div></div><nav id="event-pagination" class="pagination" aria-label="分页"></nav><script src="assets/events.js?v=20261220-fix1" defer></script>'''
     write_page("events.html", "事件数据库", content)
 
 
@@ -303,7 +336,7 @@ def build_countries(data: dict) -> None:
         detail += f'<section id="indicators" class="country-context"><div class="section-heading"><div><span>SOCIAL CONTEXT</span><h2>青年与社会经济背景</h2></div></div><div class="source-grid">{indicator_cards or "<p>暂无指标记录。</p>"}</div></section>'
         write_page(f"countries/{country.code}.html", f"{country.name_zh}国家档案", detail, "../")
     content = page_header("EUROPEAN COUNTRY FILES / 欧洲逐国档案", "欧洲 51 国，逐国建立研究档案", "覆盖欧盟与非欧盟国家、跨洲国家、微型国家及科索沃。")
-    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>国家检索</span><input id="country-search" placeholder="中文、英文名称或国家代码"></label></form><div class="result-toolbar"><p>国家档案 <strong>51</strong> 个</p></div><div class="table-scroll country-table"><table class="data-table"><thead><tr><th>国家</th><th>地区 / 首都</th><th>青年失业率</th><th>研究覆盖</th></tr></thead><tbody id="country-list">{"".join(rows)}</tbody></table></div><script src="assets/countries.js" defer></script>'
+    content += f'<form class="filter-panel compact" onsubmit="return false"><label class="search-field"><span>国家检索</span><input id="country-search" placeholder="中文、英文名称或国家代码"></label></form><div class="result-toolbar"><p>国家档案 <strong>51</strong> 个</p></div><div class="table-scroll country-table"><table class="data-table"><thead><tr><th>国家</th><th>地区 / 首都</th><th>青年失业率</th><th>研究覆盖</th></tr></thead><tbody id="country-list">{"".join(rows)}</tbody></table></div><script src="assets/countries.js?v=20261220-fix1" defer></script>'
     write_page("countries.html", "欧洲逐国档案", content)
 
 
@@ -375,8 +408,9 @@ async def main() -> None:
     assets = OUTPUT_DIR / "assets"
     assets.mkdir(exist_ok=True)
     shutil.copyfile(css_source, assets / "site.css")
-    shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / "center-mark-line.png", assets / "center-mark-line.png")
-    for script in ("events.js", "countries.js", "media.js", "calendar.js"):
+    for asset in ("center-mark-line.png", "europe-youth-climate-venice.jpg"):
+        shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / asset, assets / asset)
+    for script in ("events.js", "countries.js", "media.js", "calendar.js", "site.js"):
         shutil.copyfile(BASE_DIR.parent / "frontend" / "src" / "static" / script, assets / script)
     print(json.dumps({"output": str(OUTPUT_DIR), "events": len(data["events"]), "media": len(data["media"]), "focus": data["risk"]["total"]}, ensure_ascii=False))
 
